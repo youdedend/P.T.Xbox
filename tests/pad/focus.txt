@@ -1,0 +1,26 @@
+# Desktop focus loss keeps play and audio running; no automatic pause menu.
+# Run with --headless --virtual-pads --audio-offline --no-save --start-floor f010.
+10 pattach 0 ps4
+20 sstep 15
+20 swait 30
+20 sexpect menu 0
+20 sexpect paused 0
+20 sfocus 0 120
+20 swait 5
+20 sexpect menu 0
+20 sexpect paused 0
+20 swait 150
+20 sexpect menu 0
+20 sexpect paused 0
+20 stap 0 options
+20 swait 4
+20 sexpect menu 1
+20 sexpect paused 1
+20 sfocus 0 120
+20 swait 150
+20 sexpect menu 1
+20 sexpect paused 1
+20 stap 0 options
+20 smenu 0
+20 sexpect paused 0
+20 squit

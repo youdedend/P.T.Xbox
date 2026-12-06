@@ -1,0 +1,20 @@
+# The update and Game+ notices queue once and show for their full duration.
+20 sui subs 1 0
+20 sstep 15
+20 swait 20
+20 sui notice pc_gameplus_notice 2
+20 swait 5
+20 sui notice pc_gameplus_notice 2
+20 swait 100
+20 sshot notices_first.png
+20 sui subtitle tria1000_1a1010
+20 swait 340
+20 sshot notices_second_with_subtitle.png
+20 swait 450
+20 sshot notices_third.png
+20 swait 450
+20 sshot notices_fourth.png
+20 swait 450
+20 sshot notices_fifth.png
+20 swait 600
+20 sshot notices_none.png

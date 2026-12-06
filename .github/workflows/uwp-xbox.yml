@@ -1,0 +1,137 @@
+name: Xbox UWP (x64)
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-uwp-msix:
+    name: WindowsStore x64 (D3D12 SM 6.4 + MSIX)
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Python AppContainer PE & manifest unit tests
+        shell: pwsh
+        run: |
+          python tests/audit_uwp_imports_test.py -v
+
+      - name: Build & run host C++ PS4 fPKG extractor unit tests + host SPIR-V translator
+        shell: pwsh
+        run: |
+          cmake -S tests/uwp_host -B build-host-tests -G "Visual Studio 17 2022" -A x64
+          cmake --build build-host-tests --config Release --parallel
+          ./build-host-tests/Release/uwp_pkg_extract_test.exe
+
+          cmake -S tools/dx12 -B build-host-dx12 -G "Visual Studio 17 2022" -A x64
+          cmake --build build-host-dx12 --config Release --parallel
+
+      - name: Verify Visual Studio UWP C++ toolchain (vccorlib + platform.winmd)
+        shell: pwsh
+        run: |
+          $vsRoot = "C:\Program Files\Microsoft Visual Studio\2022"
+          $vccor = Get-ChildItem -Path $vsRoot -Filter "vccorlib.lib" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\lib\\x64\\store\\' } | Select-Object -First 1
+          if (-not $vccor) {
+            Write-Host "Installing Visual Studio UWP C++ tools..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $installPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+            Start-Process -FilePath $installer -Wait -NoNewWindow -ArgumentList @(
+              "modify", "--installPath", "`"$installPath`"",
+              "--add", "Microsoft.VisualStudio.ComponentGroup.UWP.VC",
+              "--quiet", "--norestart"
+            )
+          } else {
+            Write-Host "Found UWP vccorlib.lib: $($vccor.FullName)"
+          }
+
+      - name: Install standalone glslc + spirv-opt (Zero Vulkan SDK)
+        shell: pwsh
+        run: |
+          # Remove any pre-installed Vulkan SDK from environment & PATH to prove zero Vulkan SDK dependency.
+          echo "VULKAN_SDK=" >> $env:GITHUB_ENV
+          $cleanPath = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'VulkanSDK' }) -join ';'
+          echo "PATH=$cleanPath" >> $env:GITHUB_ENV
+
+          $toolDir = Join-Path $env:RUNNER_TEMP "shaderc-tools"
+          New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
+          $installed = $false
+          try {
+            $badgeHtml = (Invoke-WebRequest -Uri "https://storage.googleapis.com/shaderc/badges/build_link_windows_vs2022_amd64_release.html" -UseBasicParsing).Content
+            if ($badgeHtml -match '(https://storage\.googleapis\.com/shaderc/artifacts/[^"''\s>]+\.zip)') {
+              $zipUrl = $Matches[1]
+              Write-Host "Downloading standalone shaderc tools from $zipUrl"
+              $zipFile = Join-Path $toolDir "shaderc.zip"
+              Invoke-WebRequest -Uri $zipUrl -OutFile $zipFile -UseBasicParsing
+              Expand-Archive -Path $zipFile -DestinationPath $toolDir -Force
+              $glslc = Get-ChildItem -Path $toolDir -Filter "glslc.exe" -Recurse | Select-Object -First 1
+              $spvOpt = Get-ChildItem -Path $toolDir -Filter "spirv-opt.exe" -Recurse | Select-Object -First 1
+              if ($glslc -and $spvOpt) {
+                echo $glslc.DirectoryName >> $env:GITHUB_PATH
+                $installed = $true
+                Write-Host "Installed standalone glslc + spirv-opt at $($glslc.DirectoryName)"
+              }
+            }
+          } catch {
+            Write-Warning "Google shaderc download fallback triggered: $_"
+          }
+
+          if (-not $installed) {
+            & C:\msys64\usr\bin\pacman.exe -Sy --noconfirm mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-spirv-tools
+            echo "C:\msys64\ucrt64\bin" >> $env:GITHUB_PATH
+          }
+
+      - name: Configure & Build P.T. Xbox UWP (WindowsStore 10.0 x64, D3D12 SM 6.4)
+        shell: pwsh
+        run: |
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat"
+          $hostTranslator = (Resolve-Path "build-host-dx12\Release\pt_spirv_to_hlsl.exe").Path
+
+          $bat = @"
+          @echo off
+          call "$vcvars" x64 uwp || exit /b 1
+          set VULKAN_SDK=
+          cmake -S . -B build-uwp -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_SYSTEM_NAME=WindowsStore ^
+            -DCMAKE_SYSTEM_VERSION=10.0 ^
+            -DPT_XBOX_UWP=ON ^
+            -DPT_DOWNLOAD_VOICE_MODELS=ON ^
+            "-DPT_SPIRV_TO_HLSL_EXECUTABLE=$hostTranslator" || exit /b 2
+          cmake --build build-uwp --target pt --parallel || exit /b 3
+          "@
+          $batPath = Join-Path $env:RUNNER_TEMP "build_uwp.cmd"
+          Set-Content -Path $batPath -Value $bat -Encoding ASCII
+          & cmd.exe /c $batPath
+          if ($LASTEXITCODE -ne 0) {
+            throw "WindowsStore UWP build failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Audit AppContainer PE imports, 66 DXIL shaders, pack & sign MSIX
+        shell: pwsh
+        run: |
+          pwsh -File scripts/package-msix.ps1 -BuildDir build-uwp -Config Release -OutDir dist -SkipBuild
+          Get-ChildItem dist
+
+      - name: Upload signed Xbox Series X|S Dev Mode MSIX & certificate
+        uses: actions/upload-artifact@v4
+        with:
+          name: P.T.Xbox-UWP-x64
+          path: |
+            dist/*.msix
+            dist/*.cer
+          if-no-files-found: error

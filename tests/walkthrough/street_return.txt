@@ -1,0 +1,33 @@
+# street walk: H opens the return question, repeating H leaves it open, and choosing Yes ends the walk with the
+# ending restart (step 29), which plays the preface and the opening to StartGame
+sstep 15
+swait 30
+sktap Escape
+swait 90
+sexpect menu 1
+sshot {shots}/options_play.png
+sktap Escape
+swait 60
+sexpect menu 0
+sloop 17
+sstep 31
+swait 120
+sshot {shots}/street_walk.png
+sktap Escape
+swait 90
+sexpect menu 1
+sshot {shots}/street_menu.png
+sktap H
+swait 10
+sexpect menu 1
+sshot {shots}/street_menu_confirm.png
+sktap H
+swait 10
+sexpect menu 1
+sktap Return
+swait 90
+sexpect menu 0
+sstep 14
+swait 30
+slog
+squit

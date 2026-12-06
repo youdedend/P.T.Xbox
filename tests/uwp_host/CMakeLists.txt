@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.24)
+project(pt_uwp_host_tests LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+include(FetchContent)
+if(NOT DEFINED ZLIB_SOURCE_DIR)
+  set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+  set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+  set(ZLIB_INSTALL OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(zlib
+    GIT_REPOSITORY https://github.com/madler/zlib.git
+    GIT_TAG v1.3.2
+    GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(zlib)
+else()
+  set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+  set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+  set(ZLIB_INSTALL OFF CACHE BOOL "" FORCE)
+  add_subdirectory("${ZLIB_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/zlib" EXCLUDE_FROM_ALL)
+endif()
+
+set(PT_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+
+add_executable(uwp_pkg_extract_test
+  "${PT_REPO_ROOT}/uwp/uwp_pkg_extract.cpp"
+  "${PT_REPO_ROOT}/tests/uwp_pkg_extract_test.cpp")
+
+target_include_directories(uwp_pkg_extract_test PRIVATE
+  "${PT_REPO_ROOT}/uwp")
+
+target_link_libraries(uwp_pkg_extract_test PRIVATE zlibstatic)
+
+if(MSVC)
+  target_compile_options(uwp_pkg_extract_test PRIVATE /W4 /WX /utf-8 /EHsc)
+else()
+  target_compile_options(uwp_pkg_extract_test PRIVATE -Wall -Wextra -Werror)
+endif()

@@ -1,0 +1,13 @@
+# The update and Game+ notices queue once and show for their full duration.
+sui subs 1 0
+sstep 15
+swait 20
+sui notice pc_gameplus_notice 2
+swait 5
+sui notice pc_gameplus_notice 2
+swait 5000
+goto 0 0 12.5
+swait 10
+sfree
+swait 900
+slog
