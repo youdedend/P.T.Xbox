@@ -1,3 +1,7 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include "uwp_pkg_extract.h"
 
 #include <zlib.h>
@@ -408,7 +412,7 @@ void XtsTransformSector(std::span<uint8_t> sector,
 
     uint8_t block[16]{};
     for (size_t off = 0; off + 16 <= sector.size(); off += 16) {
-        for (int i = 0; i < 16; ++i) {
+        for (size_t i = 0; i < 16; ++i) {
             block[i] = static_cast<uint8_t>(sector[off + i] ^ enc_tweak[i]);
         }
         if (encrypt) {
@@ -416,7 +420,7 @@ void XtsTransformSector(std::span<uint8_t> sector,
         } else {
             data_sched.Decrypt(block, block);
         }
-        for (int i = 0; i < 16; ++i) {
+        for (size_t i = 0; i < 16; ++i) {
             sector[off + i] = static_cast<uint8_t>(block[i] ^ enc_tweak[i]);
         }
 
@@ -1196,7 +1200,7 @@ void Aes128CbcEncrypt(std::span<const uint8_t> in, uint8_t* out, const uint8_t k
     std::memcpy(prev, iv, 16);
     uint8_t block[16];
     for (size_t off = 0; off + 16 <= in.size(); off += 16) {
-        for (int i = 0; i < 16; ++i) block[i] = static_cast<uint8_t>(in[off + i] ^ prev[i]);
+        for (size_t i = 0; i < 16; ++i) block[i] = static_cast<uint8_t>(in[off + i] ^ prev[i]);
         sched.Encrypt(block, out + off);
         std::memcpy(prev, out + off, 16);
     }
@@ -1211,7 +1215,7 @@ void Aes128CbcDecrypt(std::span<const uint8_t> in, uint8_t* out, const uint8_t k
     for (size_t off = 0; off + 16 <= in.size(); off += 16) {
         std::memcpy(next_prev, in.data() + off, 16);
         sched.Decrypt(next_prev, dec);
-        for (int i = 0; i < 16; ++i) out[off + i] = static_cast<uint8_t>(dec[i] ^ prev[i]);
+        for (size_t i = 0; i < 16; ++i) out[off + i] = static_cast<uint8_t>(dec[i] ^ prev[i]);
         std::memcpy(prev, next_prev, 16);
     }
 }

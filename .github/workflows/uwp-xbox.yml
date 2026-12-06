@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build-uwp-msix:
     name: WindowsStore x64 (D3D12 SM 6.4 + MSIX)
@@ -32,12 +35,19 @@ jobs:
       - name: Build & run host C++ PS4 fPKG extractor unit tests + host SPIR-V translator
         shell: pwsh
         run: |
-          cmake -S tests/uwp_host -B build-host-tests -G "Visual Studio 17 2022" -A x64
-          cmake --build build-host-tests --config Release --parallel
-          ./build-host-tests/Release/uwp_pkg_extract_test.exe
-
-          cmake -S tools/dx12 -B build-host-dx12 -G "Visual Studio 17 2022" -A x64
-          cmake --build build-host-dx12 --config Release --parallel
+          function Invoke-Step([string]$Label, [scriptblock]$Cmd) {
+            $log = Join-Path $env:RUNNER_TEMP "$Label.log"
+            & $Cmd *>&1 | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) {
+              Get-Content $log -Tail 40 | ForEach-Object { Write-Host "::error title=$Label::$_" }
+              throw "$Label failed ($LASTEXITCODE)"
+            }
+          }
+          Invoke-Step "cfg-host-tests" { cmake -S tests/uwp_host -B build-host-tests -G "Visual Studio 17 2022" -A x64 }
+          Invoke-Step "bld-host-tests" { cmake --build build-host-tests --config Release --parallel }
+          Invoke-Step "run-host-tests" { ./build-host-tests/Release/uwp_pkg_extract_test.exe }
+          Invoke-Step "cfg-host-dx12"  { cmake -S tools/dx12 -B build-host-dx12 -G "Visual Studio 17 2022" -A x64 }
+          Invoke-Step "bld-host-dx12"  { cmake --build build-host-dx12 --config Release --parallel }
 
       - name: Verify Visual Studio UWP C++ toolchain (vccorlib + platform.winmd)
         shell: pwsh
@@ -61,7 +71,6 @@ jobs:
       - name: Install standalone glslc + spirv-opt (Zero Vulkan SDK)
         shell: pwsh
         run: |
-          # Remove any pre-installed Vulkan SDK from environment & PATH to prove zero Vulkan SDK dependency.
           echo "VULKAN_SDK=" >> $env:GITHUB_ENV
           $cleanPath = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'VulkanSDK' }) -join ';'
           echo "PATH=$cleanPath" >> $env:GITHUB_ENV
@@ -100,6 +109,7 @@ jobs:
           $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat"
           $hostTranslator = (Resolve-Path "build-host-dx12\Release\pt_spirv_to_hlsl.exe").Path
+          $uwpLog = Join-Path $env:RUNNER_TEMP "uwp-build.log"
 
           $bat = @"
           @echo off
@@ -116,15 +126,23 @@ jobs:
           "@
           $batPath = Join-Path $env:RUNNER_TEMP "build_uwp.cmd"
           Set-Content -Path $batPath -Value $bat -Encoding ASCII
-          & cmd.exe /c $batPath
+          & cmd.exe /c $batPath *>&1 | Tee-Object -FilePath $uwpLog
           if ($LASTEXITCODE -ne 0) {
+            $errLines = Get-Content $uwpLog | Where-Object { $_ -match '(error |fatal |CMake Error|FAILED:|LNK\d+|C\d{4}:)' } | Select-Object -Last 35
+            if (-not $errLines) { $errLines = Get-Content $uwpLog -Tail 35 }
+            $errLines | ForEach-Object { Write-Host "::error title=uwp-build::$_" }
             throw "WindowsStore UWP build failed with exit code $LASTEXITCODE"
           }
 
       - name: Audit AppContainer PE imports, 66 DXIL shaders, pack & sign MSIX
         shell: pwsh
         run: |
-          pwsh -File scripts/package-msix.ps1 -BuildDir build-uwp -Config Release -OutDir dist -SkipBuild
+          $pkgLog = Join-Path $env:RUNNER_TEMP "pkg-msix.log"
+          pwsh -File scripts/package-msix.ps1 -BuildDir build-uwp -Config Release -OutDir dist -SkipBuild *>&1 | Tee-Object -FilePath $pkgLog
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content $pkgLog -Tail 35 | ForEach-Object { Write-Host "::error title=package-msix::$_" }
+            throw "package-msix failed ($LASTEXITCODE)"
+          }
           Get-ChildItem dist
 
       - name: Upload signed Xbox Series X|S Dev Mode MSIX & certificate

@@ -35,6 +35,7 @@ target_include_directories(uwp_pkg_extract_test PRIVATE
 target_link_libraries(uwp_pkg_extract_test PRIVATE zlibstatic)
 
 if(MSVC)
+  target_compile_definitions(uwp_pkg_extract_test PRIVATE _CRT_SECURE_NO_WARNINGS)
   target_compile_options(uwp_pkg_extract_test PRIVATE /W4 /WX /utf-8 /EHsc)
 else()
   target_compile_options(uwp_pkg_extract_test PRIVATE -Wall -Wextra -Werror)
