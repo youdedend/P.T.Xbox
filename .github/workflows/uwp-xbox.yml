@@ -11,7 +11,6 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  SCCACHE_DIR: ${{ runner.temp }}\sccache
   SCCACHE_CACHE_SIZE: "2G"
 
 jobs:
@@ -120,6 +119,8 @@ jobs:
 
       - name: Configure & Build P.T. Xbox UWP (WindowsStore 10.0 x64, D3D12 SM 6.4)
         shell: pwsh
+        env:
+          SCCACHE_DIR: ${{ runner.temp }}\sccache
         run: |
           $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat"
