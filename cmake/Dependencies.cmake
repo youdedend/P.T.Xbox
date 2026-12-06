@@ -65,6 +65,9 @@ file(WRITE ${CMAKE_BINARY_DIR}/generated/pt-sbc/sbc.h "${PT_SBC_HEADER}")
 file(READ ${google_sbc_SOURCE_DIR}/src/sbc.c PT_SBC_SOURCE)
 string(REPLACE "    if (frame->mode == SBC_MODE_DUAL_CHANNEL)\n        compute_scale_factors(frame, sb_samples + 1, scale_factors + 1);"
   "    /* P.T. fix: compute_scale_factors above already processed both dual channels. */" PT_SBC_SOURCE "${PT_SBC_SOURCE}")
+string(REPLACE "#define SBC_CLZ(n) __builtin_clz(n)"
+  "#if defined(_MSC_VER) && !defined(__clang__)\n#include <intrin.h>\nstatic __forceinline int pt_sbc_clz_u32(unsigned int x) { unsigned long i = 0; _BitScanReverse(&i, x); return 31 - (int)i; }\n#define SBC_CLZ(n) pt_sbc_clz_u32((unsigned int)(n))\n#else\n#define SBC_CLZ(n) __builtin_clz(n)\n#endif"
+  PT_SBC_SOURCE "${PT_SBC_SOURCE}")
 file(WRITE ${CMAKE_BINARY_DIR}/generated/pt-sbc/sbc.c "${PT_SBC_SOURCE}")
 add_library(pt_sbc STATIC ${CMAKE_BINARY_DIR}/generated/pt-sbc/sbc.c ${google_sbc_SOURCE_DIR}/src/bits.c)
 target_include_directories(pt_sbc PUBLIC ${CMAKE_BINARY_DIR}/generated/pt-sbc)
@@ -269,6 +272,8 @@ if(NOT PT_XBOX_UWP)
   target_compile_definitions(pt_thirdparty PUBLIC VK_NO_PROTOTYPES IMGUI_IMPL_VULKAN_USE_VOLK)
 else()
   target_compile_definitions(pt_thirdparty PUBLIC VK_NO_PROTOTYPES IMGUI_DISABLE_WIN32_FUNCTIONS)
+  set_source_files_properties(${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+    PROPERTIES COMPILE_DEFINITIONS "WINAPI_FAMILY=WINAPI_FAMILY_APP;__WINRT__=1")
   target_link_libraries(pt_thirdparty PUBLIC whisper)
 endif()
 # the decompressor's C build alone (its x86-64 assembly is for GCC and Clang)

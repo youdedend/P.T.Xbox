@@ -118,6 +118,12 @@ if(EXISTS "${PT_VOICE_DIR}")
     VERBATIM)
 endif()
 
+if(EXISTS "${d3d12ma_SOURCE_DIR}/LICENSE.txt")
+  add_custom_command(TARGET pt POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${d3d12ma_SOURCE_DIR}/LICENSE.txt" "${PT_APPX_STAGE_DIR}/licenses/D3D12MemoryAllocator-MIT.txt"
+    VERBATIM)
+endif()
+
 file(GLOB _pt_uwp_font_licenses CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/fonts/OFL-*.txt")
 foreach(_lic ${_pt_uwp_font_licenses})
   get_filename_component(_lic_name "${_lic}" NAME)
