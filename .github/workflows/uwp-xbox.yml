@@ -128,14 +128,25 @@ jobs:
           $uwpLog = Join-Path $env:RUNNER_TEMP "uwp-build.log"
 
           $launcherArgs = ""
+          $sccacheDir = Join-Path $env:RUNNER_TEMP "sccache"
+          New-Item -ItemType Directory -Force -Path $sccacheDir | Out-Null
           $sccacheCmd = Get-Command sccache.exe -ErrorAction SilentlyContinue
+          if (-not $sccacheCmd) {
+            try {
+              & choco install sccache -y --no-progress | Out-Null
+              $sccacheCmd = Get-Command sccache.exe -ErrorAction SilentlyContinue
+            } catch {}
+          }
           if ($sccacheCmd) {
-            Write-Host "Using sccache at $($sccacheCmd.Source)"
-            $launcherArgs = "-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache"
+            $sccacheExe = ($sccacheCmd.Source -replace '\\', '/')
+            Write-Host "Using sccache at $sccacheExe"
+            $launcherArgs = "-DCMAKE_C_COMPILER_LAUNCHER=`"$sccacheExe`" -DCMAKE_CXX_COMPILER_LAUNCHER=`"$sccacheExe`""
           }
 
           $bat = @"
           @echo off
+          set "SCCACHE_DIR=$sccacheDir"
+          set "SCCACHE_CACHE_SIZE=2G"
           call "$vcvars" x64 uwp || exit /b 1
           set VULKAN_SDK=
           cmake -S . -B build-uwp -G Ninja ^
@@ -151,7 +162,9 @@ jobs:
           $batPath = Join-Path $env:RUNNER_TEMP "build_uwp.cmd"
           Set-Content -Path $batPath -Value $bat -Encoding ASCII
           & cmd.exe /c $batPath *>&1 | Tee-Object -FilePath $uwpLog
-          if ($LASTEXITCODE -ne 0) {
+          $buildExit = $LASTEXITCODE
+          if ($sccacheCmd) { & $sccacheCmd.Source --stop-server 2>$null | Out-Null }
+          if ($buildExit -ne 0) {
             $failedTargets = @(Get-Content $uwpLog | Where-Object { $_ -match '^FAILED:' } | Select-Object -First 40)
             if ($failedTargets.Count -gt 0) {
               Write-Host ("::error title=uwp-failed-targets::" + ($failedTargets -join "%0A"))
@@ -165,7 +178,7 @@ jobs:
               Write-Host ("::error title=uwp-errors::" + ($errLines -join "%0A"))
             }
             Write-Host ("::error title=uwp-tail::" + ($tailLines -join "%0A"))
-            throw "WindowsStore UWP build failed with exit code $LASTEXITCODE"
+            throw "WindowsStore UWP build failed with exit code $buildExit"
           }
 
       - name: Save sccache & Whisper voice models

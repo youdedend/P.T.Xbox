@@ -597,10 +597,10 @@ FileLock::~FileLock() {
 #ifdef PT_XBOX_UWP
 std::optional<DisplayHdrInfo> WindowDisplayHdrInfo(void*) {
     const pt::uwp::HdmiDisplayModeInfo mode = pt::uwp::GetHdmiDisplayMode();
-    if (!mode.available) return std::nullopt;
+    if (!mode.valid) return std::nullopt;
     DisplayHdrInfo info;
-    info.hdr = mode.hdr10_active;
-    if (mode.hdr10_active) {
+    info.hdr = mode.hdr_active;
+    if (mode.hdr_active) {
         info.max_luminance = 1000.0f;
         info.min_luminance = 0.005f;
     }

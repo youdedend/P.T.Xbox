@@ -17,6 +17,7 @@ struct HdmiDisplayModeInfo {
     float refresh_hz = 60.0f;
     uint32_t bits_per_pixel = 24;
     bool hdr_active = false;
+    bool hdr10_supported = false;
     bool is_xbox = false;
     bool is_xbox_series_x = false;
     bool is_xbox_series_s = false;

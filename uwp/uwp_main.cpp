@@ -173,8 +173,6 @@ std::filesystem::path InstalledPackageFolder() {
 
 } // namespace pt::uwp
 
-[Platform::MTAThread]
-int main(Platform::Array<Platform::String^>^) {
-    SDL_SetMainReady();
+extern "C" int CALLBACK WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     return SDL_RunApp(0, nullptr, pt_xbox_main, nullptr);
 }

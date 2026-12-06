@@ -43,9 +43,14 @@ function Copy-UwpVcLibs([string]$StageDir, [string]$BuildConfig) {
         "${env:ProgramFiles}\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC",
         "${env:ProgramFiles}\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC"
     )
+    $wantDebug = ($BuildConfig -eq "Debug")
     foreach ($root in $searchRoots) {
         if (-not (Test-Path $root)) { continue }
         $appx = Get-ChildItem -Path $root -Filter "Microsoft.VCLibs*.appx" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object {
+                ($_.Name -match '\.x64\.' -or $_.FullName -match '[\\/]x64[\\/]') -and
+                (($_.Name -match 'Debug' -or $_.FullName -match '[\\/]Debug[\\/]') -eq $wantDebug)
+            } |
             Select-Object -First 1
         if ($appx) {
             $tmpZip = Join-Path ([System.IO.Path]::GetTempPath()) ("pt_vclibs_" + [guid]::NewGuid().ToString("N") + ".zip")

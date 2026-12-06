@@ -18,30 +18,61 @@ $OutDir = (Resolve-Path $OutDir).Path
 $pfxPath = Join-Path $OutDir "$CertName.pfx"
 $cerPath = Join-Path $OutDir "$CertName.cer"
 
-# BasicConstraints 2.5.29.19 = empty (End-Entity, CA=false) + Code Signing EKU 1.3.6.1.5.5.7.3.3
-# Required by MakeAppx / SignTool / Xbox Device Portal AppX signature validation.
-$cert = New-SelfSignedCertificate `
-    -Type Custom `
-    -Subject $Subject `
-    -KeyUsage DigitalSignature `
-    -FriendlyName "P.T. Xbox Dev Mode Signing Certificate" `
-    -CertStoreLocation "Cert:\CurrentUser\My" `
-    -KeyAlgorithm RSA `
-    -KeyLength 2048 `
-    -HashAlgorithm SHA256 `
-    -TextExtension @(
-        "2.5.29.37={text}1.3.6.1.5.5.7.3.3",
-        "2.5.29.19={text}"
-    ) `
-    -NotAfter (Get-Date).AddYears(5)
+# Pure .NET X.509 generation (works identically in PowerShell 7 pwsh and Windows PowerShell 5.1):
+# BasicConstraints CA=false + DigitalSignature KeyUsage + Code Signing EKU (1.3.6.1.5.5.7.3.3),
+# matching MakeAppx / SignTool / Xbox Device Portal AppX signature requirements.
+$rsa = [System.Security.Cryptography.RSA]::Create(2048)
+try {
+    $dn = [System.Security.Cryptography.X509Certificates.X500DistinguishedName]::new($Subject)
+    $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        $dn,
+        $rsa,
+        [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+        [System.Security.Cryptography.RSASignaturePadding]::Pkcs1
+    )
+    $req.CertificateExtensions.Add(
+        [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false, $false, 0, $true)
+    )
+    $req.CertificateExtensions.Add(
+        [System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new(
+            [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature, $true
+        )
+    )
+    $ekuOids = [System.Security.Cryptography.OidCollection]::new()
+    [void]$ekuOids.Add([System.Security.Cryptography.Oid]::new("1.3.6.1.5.5.7.3.3", "Code Signing"))
+    $req.CertificateExtensions.Add(
+        [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($ekuOids, $false)
+    )
+    $req.CertificateExtensions.Add(
+        [System.Security.Cryptography.X509Certificates.X509SubjectKeyIdentifierExtension]::new($req.PublicKey, $false)
+    )
 
-$secPwd = ConvertTo-SecureString -String $Password -Force -AsPlainText
-Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password $secPwd | Out-Null
-Export-Certificate -Cert $cert -FilePath $cerPath | Out-Null
+    $notBefore = [System.DateTimeOffset]::UtcNow.AddMinutes(-5)
+    $notAfter = [System.DateTimeOffset]::UtcNow.AddYears(5)
+    $cert = $req.CreateSelfSigned($notBefore, $notAfter)
 
-$thumb = $cert.Thumbprint
-if (-not $KeepInStore) {
-    Remove-Item -Path "Cert:\CurrentUser\My\$thumb" -Force -ErrorAction SilentlyContinue
+    [System.IO.File]::WriteAllBytes(
+        $pfxPath,
+        $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $Password)
+    )
+    [System.IO.File]::WriteAllBytes(
+        $cerPath,
+        $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert)
+    )
+    $thumb = $cert.Thumbprint
+
+    if ($KeepInStore) {
+        $persistFlags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet -bor
+                        [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet
+        $persisted = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfxPath, $Password, $persistFlags)
+        $store = [System.Security.Cryptography.X509Certificates.X509Store]::new("My", "CurrentUser")
+        $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+        $store.Add($persisted)
+        $store.Close()
+    }
+    $cert.Dispose()
+} finally {
+    $rsa.Dispose()
 }
 
 Write-Host "[new-dev-cert] Created signing certificate ($Subject, Thumbprint=$thumb)"
