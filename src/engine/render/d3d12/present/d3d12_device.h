@@ -47,7 +47,11 @@ public:
                              HANDLE& handle);
     bool CreateSharedFence(ComPtr<ID3D12Fence>& out, HANDLE& handle);
     bool WaitFence(ID3D12Fence* fence, uint64_t value, uint32_t timeout_ms);
+#ifdef PT_XBOX_UWP
+    bool WaitIdle(uint32_t timeout_ms = 1800);
+#else
     bool WaitIdle(uint32_t timeout_ms = 5000);
+#endif
 
     ID3D12Device* Get() const { return device_.Get(); }
     ID3D12CommandQueue* Queue() const { return queue_.Get(); }

@@ -27,7 +27,11 @@ bool DxgiPresenter::GetBuffers(std::string& error) {
 bool DxgiPresenter::Create(const SwapchainDesc& desc, std::string& error) {
     UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
     if (swapchain_ && desc.window == desc_.window) {
+#ifdef PT_XBOX_UWP
+        device_.WaitIdle(1800);
+#else
         device_.WaitIdle();
+#endif
         buffers_.clear();
         const HRESULT hr = swapchain_->ResizeBuffers(desc.buffer_count, desc.width, desc.height, desc.format, flags_);
         if (FAILED(hr)) {
@@ -66,14 +70,19 @@ bool DxgiPresenter::Create(const SwapchainDesc& desc, std::string& error) {
         error = "the CoreWindow pointer for CreateSwapChainForCoreWindow is null";
         return false;
     }
-    uwp::BootLog("CreateSwapChainForCoreWindow enter");
+    uwp::BootLog(std::format("CreateSwapChainForCoreWindow enter: {}x{} format={} buffers={} scaling={} effect={} alpha={} flags={:#x}",
+                             desc.width, desc.height, static_cast<unsigned>(sc.Format), sc.BufferCount,
+                             static_cast<unsigned>(sc.Scaling), static_cast<unsigned>(sc.SwapEffect),
+                             static_cast<unsigned>(sc.AlphaMode), sc.Flags));
     HRESULT hr = device_.Factory()->CreateSwapChainForCoreWindow(
         device_.Queue(), reinterpret_cast<IUnknown*>(desc.window), &sc, nullptr, &swapchain1);
+    uwp::BootLog(std::format("CreateSwapChainForCoreWindow HRESULT={:#010x}", static_cast<uint32_t>(hr)));
     if (FAILED(hr) && flags != 0) {
         flags = 0;
         sc.Flags = 0;
         hr = device_.Factory()->CreateSwapChainForCoreWindow(
             device_.Queue(), reinterpret_cast<IUnknown*>(desc.window), &sc, nullptr, &swapchain1);
+        uwp::BootLog(std::format("CreateSwapChainForCoreWindow retry without tearing HRESULT={:#010x}", static_cast<uint32_t>(hr)));
     }
     if (FAILED(hr) || FAILED(swapchain1.As(&swapchain_))) {
         uwp::BootLog(std::format("CreateSwapChainForCoreWindow failed ({:#010x})", static_cast<uint32_t>(hr)).c_str());

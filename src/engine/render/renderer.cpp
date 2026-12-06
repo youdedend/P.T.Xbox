@@ -329,9 +329,11 @@ bool Renderer::CreateTargets(uint32_t width, uint32_t height) {
     };
     using gpu::ImageUsage;
     if (!make(scene_color_, SceneColorFormat(), ImageUsage::ColorAttachment | ImageUsage::Sampled | ImageUsage::TransferSrc)) {
+        LogError("renderer: failed to create scene color target {}x{} format {}", width, height, static_cast<unsigned>(SceneColorFormat()));
         return false;
     }
     if ((settings_.headless || d3d12_) && !make(output_, output_format_, ImageUsage::ColorAttachment | ImageUsage::TransferSrc)) {
+        LogError("renderer: failed to create output target {}x{} format {}", width, height, static_cast<unsigned>(output_format_));
         return false;
     }
     output_ready_ = false;
@@ -348,9 +350,11 @@ bool Renderer::CreateTargets(uint32_t width, uint32_t height) {
         }
     }
     if (!make(final_, final_format_, ImageUsage::ColorAttachment | ImageUsage::Sampled)) {
+        LogError("renderer: failed to create final composite target {}x{} format {}", width, height, static_cast<unsigned>(final_format_));
         return false;
     }
     if (!make(ui_top_, final_format_, ImageUsage::ColorAttachment | ImageUsage::Sampled)) {
+        LogError("renderer: failed to create UI target {}x{} format {}", width, height, static_cast<unsigned>(final_format_));
         return false;
     }
     ui_top_ready_ = false;
@@ -1699,6 +1703,9 @@ void Renderer::DestroyXr() {
 bool Renderer::InitD3D12(const RendererSettings& settings) {
 #ifdef _WIN32
     if (!settings.create_d3d12) {
+#ifdef PT_XBOX_UWP
+        uwp::BootLog("Renderer::InitD3D12 failed: no create_d3d12 factory configured");
+#endif
         LogError("renderer: DirectX 12 asked for, but this executable cannot make its device");
         return false;
     }
@@ -1711,6 +1718,9 @@ bool Renderer::InitD3D12(const RendererSettings& settings) {
     uwp::BootLog(device ? "D3D12 device creation success" : error.c_str());
 #endif
     if (!device) {
+#ifdef PT_XBOX_UWP
+        uwp::BootLog(std::format("Renderer D3D12 device failed: {}", error));
+#endif
         LogError("renderer: no DirectX 12 device: {}", error);
         return false;
     }
@@ -1739,7 +1749,13 @@ bool Renderer::InitD3D12(const RendererSettings& settings) {
         width = static_cast<uint32_t>(std::max(w, 1));
         height = static_cast<uint32_t>(std::max(h, 1));
         output_format_ = ChooseOutputD3D12(hwnd);
+#ifdef PT_XBOX_UWP
+        uwp::BootLog(std::format("Renderer swapchain request: {}x{}, format {}", width, height, static_cast<unsigned>(output_format_)));
+#endif
         if (!d3d12_->CreateSwapchain(static_cast<HWND__*>(hwnd), width, height, output_format_, settings.vsync, error, HdrPeak())) {
+#ifdef PT_XBOX_UWP
+            uwp::BootLog(std::format("Renderer swapchain failed: {}", error));
+#endif
             LogError("renderer: DirectX 12 swapchain: {}", error);
             return false;
         }
@@ -1752,9 +1768,27 @@ bool Renderer::InitD3D12(const RendererSettings& settings) {
     sampler_info.mipmap = gpu::MipmapMode::Linear;
     sampler_info.max_lod = 1000.0f;
     wrap_sampler_ = gpu_->CreateSampler(sampler_info);
-    if (!CreateTargets(width, height) || !CreateCompositePipeline(output_format_)) {
+#ifdef PT_XBOX_UWP
+    uwp::BootLog("Renderer create render targets enter");
+#endif
+    if (!CreateTargets(width, height)) {
+#ifdef PT_XBOX_UWP
+        uwp::BootLog("Renderer create render targets failed");
+#endif
         return false;
     }
+#ifdef PT_XBOX_UWP
+    uwp::BootLog("Renderer composite pipeline enter (first PSO)");
+#endif
+    if (!CreateCompositePipeline(output_format_)) {
+#ifdef PT_XBOX_UWP
+        uwp::BootLog("Renderer composite pipeline/first PSO failed");
+#endif
+        return false;
+    }
+#ifdef PT_XBOX_UWP
+    uwp::BootLog("Renderer composite pipeline/first PSO success");
+#endif
     if (window_) {
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
@@ -1765,13 +1799,27 @@ bool Renderer::InitD3D12(const RendererSettings& settings) {
         ImGui::GetIO().IniFilename = "pt_imgui.ini";
 #endif
         ImGui::StyleColorsDark();
-        ImGui_ImplSDL3_InitForD3D(window_);
+#ifdef PT_XBOX_UWP
+        uwp::BootLog("ImGui SDL3 backend initialization enter");
+#endif
+        const bool imgui_sdl_ok = ImGui_ImplSDL3_InitForD3D(window_);
+#ifdef PT_XBOX_UWP
+        uwp::BootLog(imgui_sdl_ok ? "ImGui SDL3 backend initialization success" : "ImGui SDL3 backend initialization failed");
+        uwp::BootLog("ImGui D3D12 backend/PSO initialization enter");
+#endif
         if (!d3d12_->InitImGui(final_format_)) {
+#ifdef PT_XBOX_UWP
+            uwp::BootLog("ImGui D3D12 backend/PSO initialization failed");
+#endif
+            LogError("renderer: ImGui D3D12 backend initialization or font PSO creation failed");
             ImGui_ImplSDL3_Shutdown();
             ImGui::DestroyContext();
             return false;
         }
         imgui_ready_ = true;
+#ifdef PT_XBOX_UWP
+        uwp::BootLog("ImGui D3D12 backend/PSO initialization success");
+#endif
     }
     return true;
 #else

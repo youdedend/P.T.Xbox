@@ -11,6 +11,7 @@
 #include "uwp_platform.h"
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +23,9 @@ namespace {
 
 std::mutex g_log_mutex;
 FILE* g_log_file = nullptr;
+#ifdef PT_XBOX_UWP
+std::atomic<bool> g_boot_log_mirror{false};
+#endif
 uint64_t g_tick = 0;
 const bool g_log_ticks = [] {
     const char* value = std::getenv("PT_LOG_TICKS");
@@ -39,6 +43,12 @@ const char* LevelTag(LogLevel level) {
 }
 
 }
+
+#ifdef PT_XBOX_UWP
+void SetBootLogMirror(bool enabled) {
+    g_boot_log_mirror.store(enabled, std::memory_order_relaxed);
+}
+#endif
 
 void LogSetFile(const std::filesystem::path& path) {
     std::lock_guard lock(g_log_mutex);
@@ -76,6 +86,9 @@ void LogWrite(LogLevel level, std::string_view text) {
     }
     line.append(text);
     line.push_back('\n');
+    if (g_boot_log_mirror.load(std::memory_order_relaxed) && (level == LogLevel::Warn || level == LogLevel::Error)) {
+        uwp::BootLog(line.c_str());
+    }
 #ifdef _DEBUG
     OutputDebugStringA(line.c_str());
 #endif

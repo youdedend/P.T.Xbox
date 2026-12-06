@@ -67,9 +67,13 @@ void BootLogImpl(const char* message) {
             static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute), static_cast<unsigned>(now.wSecond),
             static_cast<unsigned>(now.wMilliseconds), message ? message : "(null)");
         if (n > 0) {
-            DWORD written = 0;
-            WriteFile(file, line, static_cast<DWORD>(n), &written, nullptr);
-            FlushFileBuffers(file);
+            LARGE_INTEGER end{};
+            if (SetFilePointerEx(file, end, nullptr, FILE_END)) {
+                DWORD written = 0;
+                if (WriteFile(file, line, static_cast<DWORD>(n), &written, nullptr) && written == static_cast<DWORD>(n)) {
+                    FlushFileBuffers(file);
+                }
+            }
         }
         CloseHandle(file);
     } catch (Platform::Exception^) {

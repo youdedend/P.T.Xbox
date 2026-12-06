@@ -213,10 +213,17 @@ bool Device::Create(const DeviceOptions& options, std::string& error) {
     queue_->SetName(options.queue_name);
     ComPtr<IDXGIFactory5> factory5;
     BOOL tearing = FALSE;
-    if (SUCCEEDED(factory_.As(&factory5)) &&
-        SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing)))) {
-        tearing_ = tearing != FALSE;
+    HRESULT tearing_hr = factory_.As(&factory5);
+    if (SUCCEEDED(tearing_hr)) {
+        tearing_hr = factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing));
+        if (SUCCEEDED(tearing_hr)) {
+            tearing_ = tearing != FALSE;
+        }
     }
+#ifdef PT_XBOX_UWP
+    uwp::BootLog(std::format("DXGI_FEATURE_PRESENT_ALLOW_TEARING: hr={:#010x}, supported={}",
+                             static_cast<uint32_t>(tearing_hr), tearing_ ? "yes" : "no"));
+#endif
     LogInfo("d3d12: device on {} (LUID {:08x}:{:08x}), tearing {}{}", adapter_name_, static_cast<uint32_t>(id.HighPart), id.LowPart,
             tearing_ ? "supported" : "unsupported", !dred_ ? "" : dred_breadcrumbs_ ? ", DRED on" : ", DRED page faults on");
     return true;

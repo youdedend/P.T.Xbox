@@ -9786,6 +9786,10 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         return 1;
     }
     pt::uwp::BootLog("GetCurrentCoreWindowUnknown returned non-null");
+    const std::filesystem::path early_log_path = pt::uwp::LocalStateFolder() / "pt.log";
+    pt::LogSetFile(early_log_path);
+    pt::SetBootLogMirror(true);
+    pt::uwp::BootLog("Phase 1 pt.log opened; warning/error mirror enabled");
     SDL_ShowWindow(app.window);
     pt::uwp::PumpCoreWindowEvents();
 
@@ -9818,11 +9822,15 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
 #endif
     app.renderer.Context().hooks = &pt::UpscaleHost::Get();
 
+    pt::uwp::BootLog("app.renderer.Init enter");
     if (!app.renderer.Init(app.window, rsettings)) {
+        pt::uwp::BootLog("app.renderer.Init failed; see pt.log for exact renderer/D3D12 error");
+        pt::LogError("uwp startup: app.renderer.Init failed (SDL error: {})", SDL_GetError());
         SDL_DestroyWindow(app.window);
         SDL_Quit();
         return 1;
     }
+    pt::uwp::BootLog("app.renderer.Init success");
 
     // Present Frame 0 immediately to satisfy Xbox Series X|S PLM activation watchdog.
     pt::uwp::BootLog("Frame 0 Present enter");

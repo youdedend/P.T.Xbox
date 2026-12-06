@@ -278,10 +278,26 @@ bool DeviceImpl::Init(std::string& error) {
         };
     }
 #endif
+#ifdef PT_XBOX_UWP
+    uwp::BootLog("DeviceImpl::Init bridge_.Create enter");
+#endif
     if (!bridge_.Create(o, error)) {
+#ifdef PT_XBOX_UWP
+        uwp::BootLog(std::format("DeviceImpl::Init bridge_.Create failed: {}", error));
+#endif
         return false;
     }
     ID3D12Device* device = bridge_.Get();
+#ifdef PT_XBOX_UWP
+    uwp::BootLog(std::format("DeviceImpl::Init bridge_.Create success; adapter={} device={}", bridge_.AdapterName(), static_cast<void*>(device)));
+#endif
+    if (!device || !bridge_.Adapter()) {
+        error = "the D3D12 device bridge returned a null device or DXGI adapter";
+#ifdef PT_XBOX_UWP
+        uwp::BootLog(error);
+#endif
+        return false;
+    }
     const std::string lack = os::GetEnv("PT_D3D12_TEST_LACK");
     auto lacks = [&lack](std::string_view what) {
         return (',' + lack + ',').find(',' + std::string(what) + ',') != std::string::npos;
@@ -294,7 +310,11 @@ bool DeviceImpl::Init(std::string& error) {
 #endif
     }
 #ifdef PT_XBOX_UWP
-    if (!bridge_.ShaderModel(D3D_SHADER_MODEL_6_4) || lacks("sm64")) {
+    D3D12_FEATURE_DATA_SHADER_MODEL sm64{D3D_SHADER_MODEL_6_4};
+    const HRESULT sm_hr = device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm64, sizeof(sm64));
+    uwp::BootLog(std::format("CheckFeatureSupport SM 6.4: hr={:#010x}, highest={:#x}",
+                             static_cast<uint32_t>(sm_hr), static_cast<uint32_t>(sm64.HighestShaderModel)));
+    if (FAILED(sm_hr) || sm64.HighestShaderModel < D3D_SHADER_MODEL_6_4 || lacks("sm64")) {
         missing.push_back("shader model 6.4 (the Xbox UWP backend's DXIL)");
     }
 #else
@@ -303,7 +323,12 @@ bool DeviceImpl::Init(std::string& error) {
     }
 #endif
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
-    const bool has_options = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)));
+    const HRESULT options_hr = device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options));
+    const bool has_options = SUCCEEDED(options_hr);
+#ifdef PT_XBOX_UWP
+    uwp::BootLog(std::format("CheckFeatureSupport BindingTier: hr={:#010x}, tier={}",
+                             static_cast<uint32_t>(options_hr), static_cast<unsigned>(options.ResourceBindingTier)));
+#endif
     if (!has_options || options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_2 || lacks("binding")) {
         missing.push_back("resource binding tier 2 (unbounded descriptor tables)");
     }
@@ -315,8 +340,12 @@ bool DeviceImpl::Init(std::string& error) {
 #endif
     }
     D3D12_FEATURE_DATA_ROOT_SIGNATURE root_version{D3D_ROOT_SIGNATURE_VERSION_1_1};
-    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_ROOT_SIGNATURE, &root_version, sizeof(root_version))) ||
-        root_version.HighestVersion < D3D_ROOT_SIGNATURE_VERSION_1_1 || lacks("rootsig")) {
+    const HRESULT root_hr = device->CheckFeatureSupport(D3D12_FEATURE_ROOT_SIGNATURE, &root_version, sizeof(root_version));
+#ifdef PT_XBOX_UWP
+    uwp::BootLog(std::format("CheckFeatureSupport RootSig 1.1: hr={:#010x}, highest={:#x}",
+                             static_cast<uint32_t>(root_hr), static_cast<unsigned>(root_version.HighestVersion)));
+#endif
+    if (FAILED(root_hr) || root_version.HighestVersion < D3D_ROOT_SIGNATURE_VERSION_1_1 || lacks("rootsig")) {
         missing.push_back("root signature version 1.1");
     }
     if (!missing.empty()) {
@@ -324,6 +353,9 @@ bool DeviceImpl::Init(std::string& error) {
         for (size_t i = 0; i < missing.size(); ++i) {
             error += (i ? (i + 1 == missing.size() ? " and " : ", ") : "") + missing[i];
         }
+#ifdef PT_XBOX_UWP
+        uwp::BootLog(std::format("Device feature validation failed: {}", error));
+#endif
         return false;
     }
     D3D12_FEATURE_DATA_D3D12_OPTIONS2 options2{};
@@ -373,8 +405,20 @@ bool DeviceImpl::Init(std::string& error) {
     }
     alloc.Flags = static_cast<D3D12MA::ALLOCATOR_FLAGS>(D3D12MA::ALLOCATOR_FLAG_MSAA_TEXTURES_ALWAYS_COMMITTED |
                                                         D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED);
-    if (FAILED(D3D12MA::CreateAllocator(&alloc, &allocator_))) {
-        error = "the D3D12 memory allocator could not be created";
+#ifdef PT_XBOX_UWP
+    uwp::BootLog("D3D12MA::CreateAllocator enter with explicit pDevice and pAdapter");
+#endif
+    HRESULT allocator_hr = D3D12MA::CreateAllocator(&alloc, &allocator_);
+#ifdef PT_XBOX_UWP
+    uwp::BootLog(std::format("D3D12MA::CreateAllocator first attempt hr={:#010x}", static_cast<uint32_t>(allocator_hr)));
+    if (FAILED(allocator_hr)) {
+        alloc.Flags = D3D12MA::ALLOCATOR_FLAG_NONE;
+        allocator_hr = D3D12MA::CreateAllocator(&alloc, &allocator_);
+        uwp::BootLog(std::format("D3D12MA::CreateAllocator fallback FLAGS_NONE hr={:#010x}", static_cast<uint32_t>(allocator_hr)));
+    }
+#endif
+    if (FAILED(allocator_hr)) {
+        error = std::format("the D3D12 memory allocator could not be created ({:#010x})", static_cast<uint32_t>(allocator_hr));
         return false;
     }
     if (const char* budget = std::getenv("PT_VRAM_BUDGET_MB"); budget && std::atoi(budget) > 0) {
@@ -400,9 +444,18 @@ bool DeviceImpl::Init(std::string& error) {
         error = "the descriptor heaps could not be created";
         return false;
     }
+#ifdef PT_XBOX_UWP
+    uwp::BootLog("D3D12 root signature creation enter");
+#endif
     if (!CreateRootSignature(error)) {
+#ifdef PT_XBOX_UWP
+        uwp::BootLog(std::format("D3D12 root signature creation failed: {}", error));
+#endif
         return false;
     }
+#ifdef PT_XBOX_UWP
+    uwp::BootLog("D3D12 root signature creation success");
+#endif
     if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)))) {
         error = "the frame fence could not be created";
         return false;
@@ -732,9 +785,14 @@ void DeviceImpl::WaitValue(uint64_t value) {
     const auto wait_started = std::chrono::steady_clock::now();
     DWORD waited = WAIT_TIMEOUT;
     bool test_late = false;
+#ifdef PT_XBOX_UWP
+    constexpr int64_t fence_timeout_ms = 1800;
+#else
+    constexpr int64_t fence_timeout_ms = 10000;
+#endif
     for (;;) {
         const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wait_started).count();
-        if (spent >= 10000) {
+        if (spent >= fence_timeout_ms) {
             waited = WAIT_TIMEOUT;
             break;
         }
@@ -746,7 +804,7 @@ void DeviceImpl::WaitValue(uint64_t value) {
             waited = WAIT_TIMEOUT;
             break;
         }
-        waited = WaitForSingleObject(event_, static_cast<DWORD>(10000 - spent));
+        waited = WaitForSingleObject(event_, static_cast<DWORD>(fence_timeout_ms - spent));
         if (waited != WAIT_OBJECT_0 || fence_->GetCompletedValue() >= value) {
             break;
         }
@@ -757,11 +815,14 @@ void DeviceImpl::WaitValue(uint64_t value) {
         std::string reason;
         if (!bridge_.Removed(&reason)) {
             if (!test_late) {
-                LogError("d3d12 backend: the GPU did not reach fence value {} within 10 s (completed {})", value, fence_->GetCompletedValue());
+                LogError("d3d12 backend: the GPU did not reach fence value {} within {} ms (completed {})", value,
+                         fence_timeout_ms, fence_->GetCompletedValue());
             }
+#ifndef PT_XBOX_UWP
             for (int i = 0; i < 100 && !bridge_.Removed(&reason) && fence_->GetCompletedValue() < value; ++i) {
                 Sleep(100);
             }
+#endif
         }
         if (fence_->GetCompletedValue() < value || bridge_.Removed()) {
             hung_ = !bridge_.Removed();
@@ -973,7 +1034,11 @@ void DeviceImpl::ReapDeferred(bool wait) {
 
 void DeviceImpl::WaitIdle() {
     WaitValue(submitted_);
+#ifdef PT_XBOX_UWP
+    bridge_.WaitIdle(1800);
+#else
     bridge_.WaitIdle();
+#endif
     Collect();
 }
 
@@ -1692,8 +1757,14 @@ void DeviceImpl::DestroyPipelineLayout(PipelineLayoutHandle layout) {
 
 bool DeviceImpl::LoadDxil(const std::string& name, std::vector<uint8_t>& out) const {
     const std::filesystem::path path = ShaderDir() / (name + ".dxil");
+#ifdef PT_XBOX_UWP
+    uwp::BootLog(std::format("DXIL shader path tried: {} (reflection: {}.json)", pt::os::PathToUtf8(path), pt::os::PathToUtf8(path)));
+#endif
     std::FILE* f = pt::os::OpenFile(path, "rb");
     if (!f) {
+#ifdef PT_XBOX_UWP
+        uwp::BootLog(std::format("DXIL shader open failed: {}", pt::os::PathToUtf8(path)));
+#endif
         LogError("d3d12 backend: shader {} not found", pt::os::PathToUtf8(path));
         return false;
     }
@@ -1709,6 +1780,9 @@ bool DeviceImpl::LoadDxil(const std::string& name, std::vector<uint8_t>& out) co
     out.resize(static_cast<size_t>(size));
     const size_t read = std::fread(out.data(), 1, out.size(), f);
     std::fclose(f);
+#ifdef PT_XBOX_UWP
+    uwp::BootLog(std::format("DXIL shader read {}: {} of {} bytes", pt::os::PathToUtf8(path), read, out.size()));
+#endif
     return read == out.size();
 }
 

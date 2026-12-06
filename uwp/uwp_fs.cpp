@@ -153,26 +153,27 @@ bool DirectoryExistsFromApp(const std::filesystem::path& path) {
 
 bool CreateDirectoriesFromApp(const std::filesystem::path& path) {
     if (path.empty()) return false;
-    if (DirectoryExistsFromApp(path)) return true;
-
     const std::filesystem::path norm = path.lexically_normal();
-    std::filesystem::path accum;
-    for (const auto& part : norm) {
-        accum /= part;
-        const std::wstring w = accum.wstring();
-        if (w.empty() || (w.size() <= 3 && w.find(L':') != std::wstring::npos)) {
-            continue;
-        }
-        if (!DirectoryExistsFromApp(accum)) {
-            if (!CreateDirectoryFromAppW(w.c_str(), nullptr)) {
-                const DWORD err = GetLastError();
-                if (err != ERROR_ALREADY_EXISTS && !DirectoryExistsFromApp(accum)) {
-                    return false;
-                }
-            }
-        }
-    }
-    return DirectoryExistsFromApp(norm);
+    if (DirectoryExistsFromApp(norm)) return true;
+
+    const std::wstring w = NormalizeWidePath(norm);
+    if (w.empty()) return false;
+    if (CreateDirectoryFromAppW(w.c_str(), nullptr)) return true;
+
+    DWORD error = GetLastError();
+    if (error == ERROR_ALREADY_EXISTS) return DirectoryExistsFromApp(norm);
+    if (error != ERROR_PATH_NOT_FOUND) return false;
+
+    // AppContainer can report ACCESS_DENIED when asked to walk/create from a protected
+    // drive root. Recurse only when the API explicitly says an intermediate parent is
+    // missing; existing LocalState/package/USB roots are never recreated or traversed.
+    const std::filesystem::path parent = norm.parent_path();
+    if (parent.empty() || parent == norm) return false;
+    if (parent == parent.root_path() && !DirectoryExistsFromApp(parent)) return false;
+    if (!CreateDirectoriesFromApp(parent)) return false;
+    if (CreateDirectoryFromAppW(w.c_str(), nullptr)) return true;
+    error = GetLastError();
+    return error == ERROR_ALREADY_EXISTS && DirectoryExistsFromApp(norm);
 }
 
 bool CopyFileFromApp(const std::filesystem::path& src, const std::filesystem::path& dst) {
