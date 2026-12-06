@@ -25,6 +25,7 @@ bool IsLink(const std::filesystem::path& path);
 bool IsLinkReparseTag(uint32_t tag);
 std::filesystem::path ExecutableFile();
 int SeekFile(FILE* file, int64_t offset, int origin);
+int64_t TellFile(FILE* file);
 std::string GetEnv(const char* name);
 uint32_t ProcessId();
 void LowerCurrentThreadPriority();

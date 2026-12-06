@@ -146,7 +146,7 @@ jobs:
             -DPT_DOWNLOAD_VOICE_MODELS=ON ^
             $launcherArgs ^
             "-DPT_SPIRV_TO_HLSL_EXECUTABLE=$hostTranslator" || exit /b 2
-          cmake --build build-uwp --target pt --parallel || exit /b 3
+          cmake --build build-uwp --target pt --parallel -- -k 0 || exit /b 3
           "@
           $batPath = Join-Path $env:RUNNER_TEMP "build_uwp.cmd"
           Set-Content -Path $batPath -Value $bat -Encoding ASCII

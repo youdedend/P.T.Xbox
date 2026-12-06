@@ -30,6 +30,7 @@ FILE* OpenFile(const std::filesystem::path& path, const char* mode) {
 }
 
 int SeekFile(FILE* file, int64_t offset, int origin) { return _fseeki64(file, offset, origin); }
+int64_t TellFile(FILE* file) { return _ftelli64(file); }
 
 bool SameFileName(const std::filesystem::path& a, const std::filesystem::path& b) {
     const std::wstring& x = a.native();
@@ -150,6 +151,7 @@ FILE* OpenFile(const std::filesystem::path& path, const char* mode) {
 }
 
 int SeekFile(FILE* file, int64_t offset, int origin) { return _fseeki64(file, offset, origin); }
+int64_t TellFile(FILE* file) { return _ftelli64(file); }
 
 bool SameFileName(const std::filesystem::path& a, const std::filesystem::path& b) {
     const std::wstring& x = a.native();
@@ -438,6 +440,7 @@ FileLock::~FileLock() {
 FILE* OpenFile(const std::filesystem::path& path, const char* mode) { return std::fopen(path.c_str(), mode); }
 
 int SeekFile(FILE* file, int64_t offset, int origin) { return fseeko(file, static_cast<off_t>(offset), origin); }
+int64_t TellFile(FILE* file) { return static_cast<int64_t>(ftello(file)); }
 
 bool SameFileName(const std::filesystem::path& a, const std::filesystem::path& b) { return a.native() == b.native(); }
 
