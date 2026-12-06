@@ -5,7 +5,8 @@
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
-  IgnorableNamespaces="uap uap3 uap5 mp">
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 uap5 mp rescap">
 
   <Identity
     Name="PTPort.Xbox"
@@ -33,7 +34,7 @@
   </Resources>
 
   <Applications>
-    <Application Id="App" Executable="pt.exe" EntryPoint="PTPort.Xbox.App">
+    <Application Id="App" Executable="pt.exe" EntryPoint="pt.App">
       <uap:VisualElements
         DisplayName="P.T."
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -69,5 +70,7 @@
     <Capability Name="privateNetworkClientServer" />
     <uap:Capability Name="removableStorage" />
     <DeviceCapability Name="microphone" />
+    <rescap:Capability Name="expandedResources" />
+    <rescap:Capability Name="broadFileSystemAccess" />
   </Capabilities>
 </Package>

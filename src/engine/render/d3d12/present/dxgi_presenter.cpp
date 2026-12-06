@@ -6,6 +6,9 @@
 #include <utility>
 
 #include "engine/core/log.h"
+#ifdef PT_XBOX_UWP
+#include "uwp_platform.h"
+#endif
 
 namespace pt::d3d12 {
 
@@ -63,6 +66,7 @@ bool DxgiPresenter::Create(const SwapchainDesc& desc, std::string& error) {
         error = "the CoreWindow pointer for CreateSwapChainForCoreWindow is null";
         return false;
     }
+    uwp::BootLog("CreateSwapChainForCoreWindow enter");
     HRESULT hr = device_.Factory()->CreateSwapChainForCoreWindow(
         device_.Queue(), reinterpret_cast<IUnknown*>(desc.window), &sc, nullptr, &swapchain1);
     if (FAILED(hr) && flags != 0) {
@@ -72,10 +76,12 @@ bool DxgiPresenter::Create(const SwapchainDesc& desc, std::string& error) {
             device_.Queue(), reinterpret_cast<IUnknown*>(desc.window), &sc, nullptr, &swapchain1);
     }
     if (FAILED(hr) || FAILED(swapchain1.As(&swapchain_))) {
+        uwp::BootLog(std::format("CreateSwapChainForCoreWindow failed ({:#010x})", static_cast<uint32_t>(hr)).c_str());
         error = std::format("CreateSwapChainForCoreWindow failed ({:#010x})", static_cast<uint32_t>(hr));
         Destroy();
         return false;
     }
+    uwp::BootLog("CreateSwapChainForCoreWindow success");
 #else
     HRESULT hr = device_.Factory()->CreateSwapChainForHwnd(device_.Queue(), desc.window, &sc, nullptr, nullptr, &swapchain1);
     if (FAILED(hr) || FAILED(swapchain1.As(&swapchain_))) {

@@ -9740,19 +9740,26 @@ bool WouldOpenWindow(const Options& options) {
 }
 
 #ifdef PT_XBOX_UWP
-int RunXboxUwpMain(int argc, char** argv) {
+int RunXboxUwpMainImpl(int argc, char** argv) {
+    pt::uwp::BootLog("pt_xbox_main enter / RunXboxUwpMain enter");
     const auto boot_t0 = std::chrono::steady_clock::now();
     pt::IoSetMainThread();
 
-    App app;
+    auto app_ptr = std::make_unique<App>();
+    App& app = *app_ptr;
     app.options = ParseOptions(argc, argv);
 
     // Phase 1 (<225 ms PLM watchdog budget): bring up SDL3 CoreWindow, D3D12 swapchain, and Frame 0 Present
     // BEFORE any LocalState / VFS / fPKG / TCP network I/O.
+    pt::uwp::BootLog("SDL_Init(SDL_INIT_VIDEO) enter");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
+        pt::uwp::BootLog(SDL_GetError());
         return 1;
     }
+    pt::uwp::BootLog("SDL_Init(SDL_INIT_VIDEO) success");
+    pt::uwp::BootLog("GetHdmiDisplayMode enter");
     const pt::uwp::HdmiDisplayModeInfo hdmi = pt::uwp::GetHdmiDisplayMode();
+    pt::uwp::BootLog("GetHdmiDisplayMode returned");
     const int init_w = hdmi.width > 0 ? static_cast<int>(hdmi.width) : 1920;
     const int init_h = hdmi.height > 0 ? static_cast<int>(hdmi.height) : 1080;
 
@@ -9763,11 +9770,22 @@ int RunXboxUwpMain(int argc, char** argv) {
     app.settings.display.rendering_api = std::string(pt::RenderingApiKey(pt::RenderingApi::D3D12));
     app.settings.display.rendering_api_asked = true;
 
+    pt::uwp::BootLog("SDL_CreateWindow enter");
     app.window = SDL_CreateWindow("P.T.", init_w, init_h, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!app.window) {
+        pt::uwp::BootLog(SDL_GetError());
         SDL_Quit();
         return 1;
     }
+    pt::uwp::BootLog("SDL_CreateWindow success");
+    pt::uwp::BootLog("GetCurrentCoreWindowUnknown enter");
+    if (!pt::uwp::GetCurrentCoreWindowUnknown()) {
+        pt::uwp::BootLog("GetCurrentCoreWindowUnknown returned null");
+        SDL_DestroyWindow(app.window);
+        SDL_Quit();
+        return 1;
+    }
+    pt::uwp::BootLog("GetCurrentCoreWindowUnknown returned non-null");
     SDL_ShowWindow(app.window);
     pt::uwp::PumpCoreWindowEvents();
 
@@ -9807,8 +9825,12 @@ int RunXboxUwpMain(int argc, char** argv) {
     }
 
     // Present Frame 0 immediately to satisfy Xbox Series X|S PLM activation watchdog.
+    pt::uwp::BootLog("Frame 0 Present enter");
     if (app.renderer.BeginFrame(true)) {
         app.renderer.EndFrame(false);
+        pt::uwp::BootLog("Frame 0 Present success");
+    } else {
+        pt::uwp::BootLog("Frame 0 BeginFrame returned false");
     }
     const double frame0_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - boot_t0).count();
 
@@ -10056,11 +10078,43 @@ int RunXboxUwpMain(int argc, char** argv) {
     pt::uwp::StopNetLogServer();
     return result;
 }
+
+int RunXboxUwpMain(int argc, char** argv) {
+    try {
+        return RunXboxUwpMainImpl(argc, argv);
+    } catch (const std::exception& e) {
+        pt::uwp::BootLog((std::string("RunXboxUwpMain std::exception: ") + e.what()).c_str());
+    } catch (...) {
+        pt::uwp::BootLog("RunXboxUwpMain caught unknown C++ exception");
+    }
+    return 1;
+}
+
+int XboxStartupSehFilter(EXCEPTION_POINTERS* info) {
+    char message[160];
+#if defined(_M_X64)
+    const unsigned long long rip = info && info->ContextRecord ? info->ContextRecord->Rip : 0;
+#else
+    const unsigned long long rip = info && info->ExceptionRecord ? reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress) : 0;
+#endif
+    const unsigned long code = info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 0;
+    _snprintf_s(message, sizeof(message), _TRUNCATE, "RunXboxUwpMain SEH exception code=0x%08lx RIP=0x%llx", code, rip);
+    pt::uwp::BootLog(message);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+int RunXboxUwpMainSeh(int argc, char** argv) {
+    __try {
+        return RunXboxUwpMain(argc, argv);
+    } __except (XboxStartupSehFilter(GetExceptionInformation())) {
+        return 1;
+    }
+}
 #endif
 
 #ifdef PT_XBOX_UWP
 extern "C" int pt_xbox_main(int argc, char** argv) {
-    return RunXboxUwpMain(argc, argv);
+    return RunXboxUwpMainSeh(argc, argv);
 }
 [[maybe_unused]] static int pt_desktop_main_unused(int argc, char** argv) {
 #else

@@ -1703,7 +1703,13 @@ bool Renderer::InitD3D12(const RendererSettings& settings) {
         return false;
     }
     std::string error;
+#ifdef PT_XBOX_UWP
+    uwp::BootLog("D3D12 device creation enter");
+#endif
     std::unique_ptr<gpu::d3d12::D3D12Device> device = settings.create_d3d12(error);
+#ifdef PT_XBOX_UWP
+    uwp::BootLog(device ? "D3D12 device creation success" : error.c_str());
+#endif
     if (!device) {
         LogError("renderer: no DirectX 12 device: {}", error);
         return false;

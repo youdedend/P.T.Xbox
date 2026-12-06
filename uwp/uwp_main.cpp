@@ -13,12 +13,14 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <fileapifromapp.h>
 #include <gamingdeviceinformation.h>
 #include <unknwn.h>
+#include <exception>
+#include <cwchar>
 
 #include "uwp_platform.h"
 
-#pragma warning(disable : 4447)
 #pragma comment(lib, "runtimeobject.lib")
 
 extern "C" int pt_xbox_main(int argc, char** argv);
@@ -37,6 +39,52 @@ std::string WideToUtf8(const wchar_t* wide) {
 }
 
 } // namespace
+
+void BootLogImpl(const char* message) {
+    // Keep this path independent of SDL, stdio, and the normal logger: this function is
+    // called from WinMain before CoreApplication::Run and from early crash handlers.
+    try {
+        auto folder = Windows::Storage::ApplicationData::Current->LocalFolder;
+        if (folder == nullptr || folder->Path == nullptr) return;
+        wchar_t path[MAX_PATH] = {};
+        if (wcslen(folder->Path->Data()) + 14 >= _countof(path)) return;
+        wcscpy_s(path, folder->Path->Data());
+        wcscat_s(path, L"\\pt_boot.log");
+
+        CREATEFILE2_EXTENDED_PARAMETERS ext{};
+        ext.dwSize = sizeof(ext);
+        ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        HANDLE file = CreateFile2FromAppW(path, FILE_APPEND_DATA | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_ALWAYS, &ext);
+        if (file == INVALID_HANDLE_VALUE) return;
+
+        SYSTEMTIME now{};
+        GetSystemTime(&now);
+        char line[2048];
+        const int n = _snprintf_s(line, sizeof(line), _TRUNCATE,
+            "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ %s\r\n",
+            static_cast<unsigned>(now.wYear), static_cast<unsigned>(now.wMonth), static_cast<unsigned>(now.wDay),
+            static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute), static_cast<unsigned>(now.wSecond),
+            static_cast<unsigned>(now.wMilliseconds), message ? message : "(null)");
+        if (n > 0) {
+            DWORD written = 0;
+            WriteFile(file, line, static_cast<DWORD>(n), &written, nullptr);
+            FlushFileBuffers(file);
+        }
+        CloseHandle(file);
+    } catch (Platform::Exception^) {
+    } catch (...) {
+    }
+}
+
+void BootLog(const char* message) {
+    // This small native-only frame has no objects requiring C++ unwinding, so it can
+    // safely contain SEH even though BootLogImpl uses C++/CX WinRT objects.
+    __try {
+        BootLogImpl(message);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 
 HdmiDisplayModeInfo GetHdmiDisplayMode() {
     HdmiDisplayModeInfo info{};
@@ -173,6 +221,50 @@ std::filesystem::path InstalledPackageFolder() {
 
 } // namespace pt::uwp
 
-extern "C" int CALLBACK WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
-    return SDL_RunApp(0, nullptr, pt_xbox_main, nullptr);
+namespace {
+
+int SdlStartupSehFilter(EXCEPTION_POINTERS* info) {
+    char message[160];
+#if defined(_M_X64)
+    const unsigned long long rip = info && info->ContextRecord ? info->ContextRecord->Rip : 0;
+#else
+    const unsigned long long rip = info && info->ExceptionRecord ? reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress) : 0;
+#endif
+    const unsigned long code = info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 0;
+    _snprintf_s(message, sizeof(message), _TRUNCATE, "WinMain/SDL_RunApp SEH exception code=0x%08lx RIP=0x%llx", code, rip);
+    pt::uwp::BootLog(message);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+int RunSdlAppSeh() {
+    __try {
+        return SDL_RunApp(0, nullptr, pt_xbox_main, nullptr);
+    } __except (SdlStartupSehFilter(GetExceptionInformation())) {
+        return 1;
+    }
+}
+
+} // namespace
+
+extern "C" {
+[Platform::MTAThread]
+int CALLBACK WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
+    pt::uwp::BootLog("WinMain enter");
+    try {
+        pt::uwp::BootLog("SDL_RunApp enter");
+        return RunSdlAppSeh();
+    } catch (Platform::Exception^ e) {
+        char message[512];
+        _snprintf_s(message, sizeof(message), _TRUNCATE, "WinMain Platform::Exception HRESULT=0x%08lx",
+                    static_cast<unsigned long>(e ? e->HResult : 0));
+        pt::uwp::BootLog(message);
+    } catch (const std::exception& e) {
+        char message[512];
+        _snprintf_s(message, sizeof(message), _TRUNCATE, "WinMain std::exception: %s", e.what());
+        pt::uwp::BootLog(message);
+    } catch (...) {
+        pt::uwp::BootLog("WinMain caught unknown exception");
+    }
+    return 1;
+}
 }

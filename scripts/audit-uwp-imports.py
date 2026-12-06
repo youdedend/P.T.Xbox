@@ -9,7 +9,8 @@ Verifies without Xbox hardware:
   3. Zero banned Win32 / Vulkan / Agility symbols appear anywhere in the import or delay-import tables
      (VirtualAlloc*, OpenExistingHeapFromAddress, LoadLibrary*, CreateFileW/A/2, RegOpenKey*, etc.).
   4. Optional --stage-dir check validates Package.appxmanifest (Windows.Xbox + Windows.Universal,
-     no runFullTrust / restricted capabilities, exact PNG IHDR dimensions) and staged DXIL shader count.
+     forbids runFullTrust and permits only the explicitly required expandedResources and
+     broadFileSystemAccess restricted capabilities, exact PNG IHDR dimensions) and staged DXIL shader count.
 """
 
 from __future__ import annotations
@@ -306,14 +307,22 @@ def audit_stage_dir(stage_dir: pathlib.Path, expect_shader_count: int | None = N
         return [f"Missing AppxManifest.xml in {stage_dir}"]
 
     raw_xml = manifest.read_text(encoding="utf-8")
-    if "runFullTrust" in raw_xml or "broadFileSystemAccess" in raw_xml:
-        errors.append("Package.appxmanifest contains restricted capability (runFullTrust/broadFileSystemAccess) rejected by Xbox Dev Mode")
+    if "runFullTrust" in raw_xml:
+        errors.append("Package.appxmanifest contains forbidden restricted capability runFullTrust")
 
     ns = {
         "f": "http://schemas.microsoft.com/appx/manifest/foundation/windows10",
         "uap": "http://schemas.microsoft.com/appx/manifest/uap/windows10",
+        "rescap": "http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities",
     }
     root = ET.fromstring(raw_xml)
+    restricted_caps = [el.attrib.get("Name", "") for el in root.findall(".//rescap:Capability", ns)]
+    expected_restricted_caps = ["expandedResources", "broadFileSystemAccess"]
+    if sorted(restricted_caps) != sorted(expected_restricted_caps):
+        errors.append(
+            "Package.appxmanifest restricted capabilities must be exactly "
+            f"{expected_restricted_caps}, found {restricted_caps}"
+        )
     tdfs = {el.attrib.get("Name", "") for el in root.findall("./f:Dependencies/f:TargetDeviceFamily", ns)}
     for req_family in ("Windows.Xbox", "Windows.Universal"):
         if req_family not in tdfs:

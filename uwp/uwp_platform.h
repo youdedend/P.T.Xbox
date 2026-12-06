@@ -79,4 +79,14 @@ void StopNetLogServer();
 uint16_t NetLogBoundPort();
 void BroadcastNetLog(std::string_view line);
 
+// Write-through boot milestone log to LocalState\pt_boot.log.
+// Implemented in uwp/uwp_main.cpp with CreateFile2FromAppW + WriteFile + FlushFileBuffers
+// (open-append-write-flush-close per call, a few KB, <5 ms, safe before SDL/D3D12 and
+// from SEH handlers). Never throws and never crashes the caller: all WinRT, file, and
+// SEH failures are swallowed. Safe to call from WinMain (before SDL_RunApp) and from
+// RunXboxUwpMain milestones (SDL_Init, GetHdmiDisplayMode, SDL_CreateWindow,
+// GetCurrentCoreWindowUnknown, D3D12 device, CreateSwapChainForCoreWindow, Frame 0).
+void BootLog(const char* message);
+inline void BootLog(const std::string& message) { BootLog(message.c_str()); }
+
 } // namespace pt::uwp

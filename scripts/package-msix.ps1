@@ -57,16 +57,21 @@ function Copy-UwpVcLibs([string]$StageDir, [string]$BuildConfig) {
             $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("pt_vclibs_" + [guid]::NewGuid().ToString("N"))
             Copy-Item $appx.FullName $tmpZip -Force
             Expand-Archive -Path $tmpZip -DestinationPath $tmpDir -Force
-            Get-ChildItem -Path $tmpDir -Filter "*_app.dll" | ForEach-Object {
+            Get-ChildItem -Path $tmpDir -Filter "*_app.dll" -Recurse | ForEach-Object {
                 Copy-Item $_.FullName (Join-Path $StageDir $_.Name) -Force
             }
             Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
             Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
-            Write-Host "[package-msix] Bundled UWP VCLibs ($flavor x64) from $($appx.Name)"
+            $required = @("vccorlib140_app.dll", "msvcp140_app.dll", "vcruntime140_app.dll", "vcruntime140_1_app.dll")
+            $missing = @($required | Where-Object { -not (Test-Path (Join-Path $StageDir $_)) })
+            if ($missing.Count -gt 0) {
+                throw "[package-msix] UWP VCLibs package $($appx.Name) did not stage required runtime DLLs: $($missing -join ', ')"
+            }
+            Write-Host "[package-msix] Bundled required UWP VCLibs ($flavor x64) from $($appx.Name)"
             return
         }
     }
-    Write-Warning "[package-msix] Microsoft.VCLibs.x64.14.00.appx not found locally; install VCLibs dependency in Xbox Device Portal if needed."
+    throw "[package-msix] Microsoft.VCLibs.x64.14.00.appx not found; refusing to produce a package without bundled UWP CRT runtime DLLs."
 }
 
 $absBuildDir = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $repoRoot $BuildDir }

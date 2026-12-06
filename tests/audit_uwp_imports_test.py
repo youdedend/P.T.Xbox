@@ -7,6 +7,7 @@ import importlib.util
 import pathlib
 import struct
 import sys
+import tempfile
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -129,6 +130,21 @@ class AuditUwpImportsTest(unittest.TestCase):
         # Verify the committed uwp/ directory's Package.appxmanifest + Assets/ pass exact dimension & capability checks!
         errs = audit_mod.audit_stage_dir(REPO_ROOT / "uwp", expect_shader_count=None)
         self.assertEqual(errs, [], msg=f"uwp/ manifest/assets validation failed: {errs}")
+
+    def test_manifest_rejects_unapproved_restricted_capability(self) -> None:
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temp:
+            stage = pathlib.Path(temp)
+            shutil.copytree(REPO_ROOT / "uwp" / "Assets", stage / "Assets")
+            manifest = (REPO_ROOT / "uwp" / "Package.appxmanifest").read_text(encoding="utf-8")
+            manifest = manifest.replace(
+                '</Capabilities>',
+                '    <rescap:Capability Name="runFullTrust" />\n  </Capabilities>',
+            )
+            (stage / "AppxManifest.xml").write_text(manifest, encoding="utf-8")
+            errors = audit_mod.audit_stage_dir(stage)
+            self.assertTrue(any("runFullTrust" in error for error in errors), msg=str(errors))
 
 
 if __name__ == "__main__":

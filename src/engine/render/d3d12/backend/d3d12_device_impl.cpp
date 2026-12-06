@@ -367,6 +367,10 @@ bool DeviceImpl::Init(std::string& error) {
     D3D12MA::ALLOCATOR_DESC alloc{};
     alloc.pDevice = device;
     alloc.pAdapter = bridge_.Adapter();
+    if (!alloc.pDevice || !alloc.pAdapter) {
+        error = "the D3D12 memory allocator requires both a device and an explicit DXGI adapter";
+        return false;
+    }
     alloc.Flags = static_cast<D3D12MA::ALLOCATOR_FLAGS>(D3D12MA::ALLOCATOR_FLAG_MSAA_TEXTURES_ALWAYS_COMMITTED |
                                                         D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED);
     if (FAILED(D3D12MA::CreateAllocator(&alloc, &allocator_))) {
