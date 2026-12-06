@@ -43,9 +43,27 @@ FetchContent_Declare(lua51 URL https://www.lua.org/ftp/lua-5.1.5.tar.gz
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 if(PT_XBOX_UWP)
   # SternXD/SDL3-uwp compiles its WinRT backend with /ZW (C++/CX), which requires /std:c++17 (MSVC D8016 forbids /std:c++20 + /ZW).
+  # Disable desktop HIDAPI (which probes cfgmgr32.dll via LoadLibraryA); Xbox controllers use Windows.Gaming.Input (WGI).
+  set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+  FetchContent_Populate(sdl3)
+  file(READ "${sdl3_SOURCE_DIR}/src/timer/windows/SDL_systimer.c" _pt_sdl_timer)
+  string(REPLACE "        HMODULE module = GetModuleHandle(TEXT(\"kernel32.dll\"));\n        if (module) {"
+    "#ifdef SDL_PLATFORM_WINRT\n        pCreateWaitableTimerExW = &CreateWaitableTimerExW;\n        pSetWaitableTimer = &SetWaitableTimer;\n        initialized = true;\n#else\n        HMODULE module = GetModuleHandle(TEXT(\"kernel32.dll\"));\n        if (module) {"
+    _pt_sdl_timer "${_pt_sdl_timer}")
+  string(REPLACE "        if (!initialized) {\n            return NULL;\n        }"
+    "#endif\n        if (!initialized) {\n            return NULL;\n        }"
+    _pt_sdl_timer "${_pt_sdl_timer}")
+  file(WRITE "${sdl3_SOURCE_DIR}/src/timer/windows/SDL_systimer.c" "${_pt_sdl_timer}")
+  file(READ "${sdl3_SOURCE_DIR}/src/joystick/SDL_steam_virtual_gamepad.c" _pt_sdl_steam)
+  string(REPLACE "#ifdef SDL_PLATFORM_WIN32\n    WCHAR *wFile = WIN_UTF8ToStringW(file);"
+    "#if defined(SDL_PLATFORM_WIN32) && !defined(SDL_PLATFORM_WINRT)\n    WCHAR *wFile = WIN_UTF8ToStringW(file);"
+    _pt_sdl_steam "${_pt_sdl_steam}")
+  file(WRITE "${sdl3_SOURCE_DIR}/src/joystick/SDL_steam_virtual_gamepad.c" "${_pt_sdl_steam}")
+
   set(_pt_prev_cxx_standard "${CMAKE_CXX_STANDARD}")
   set(CMAKE_CXX_STANDARD 17)
-  FetchContent_MakeAvailable(sdl3 zlib)
+  add_subdirectory(${sdl3_SOURCE_DIR} ${sdl3_BINARY_DIR})
+  FetchContent_MakeAvailable(zlib)
   set_target_properties(SDL3-static PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
   set(CMAKE_CXX_STANDARD "${_pt_prev_cxx_standard}")
 else()
@@ -296,6 +314,9 @@ if(NOT WIN32 OR PT_XBOX_UWP)
   FetchContent_Populate(harfbuzz)
   add_library(pt_harfbuzz STATIC ${harfbuzz_SOURCE_DIR}/src/harfbuzz.cc)
   target_include_directories(pt_harfbuzz PUBLIC ${harfbuzz_SOURCE_DIR}/src)
+  if(PT_XBOX_UWP)
+    target_compile_definitions(pt_harfbuzz PRIVATE WINAPI_FAMILY=WINAPI_FAMILY_APP HB_NO_OPEN)
+  endif()
   if(MSVC)
     target_compile_options(pt_harfbuzz PRIVATE /w /GR-)
   else()

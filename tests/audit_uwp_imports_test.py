@@ -115,10 +115,15 @@ class AuditUwpImportsTest(unittest.TestCase):
             self.assertFalse(res.ok, msg=f"Expected failure for {bad_dll}")
 
     def test_banned_symbols_fail_even_in_allowed_dll(self) -> None:
-        for bad_sym in ("VirtualAlloc", "OpenExistingHeapFromAddress", "LoadLibraryExW", "CreateFileW"):
+        for bad_sym in ("VirtualAlloc", "OpenExistingHeapFromAddress", "LoadLibraryExW", "LoadLibraryA"):
             pe = build_synthetic_pe32plus([("api-ms-win-core-memory-l1-1-0.dll", [bad_sym])])
             res = audit_mod.audit_pe_bytes(pe, f"bad_{bad_sym}.exe")
             self.assertFalse(res.ok, msg=f"Expected failure for {bad_sym}")
+        # CreateFile2 / GetModuleHandleW are permitted ONLY via WindowsApp.lib api-ms-win-core-* API sets, never kernel32.dll:
+        ok_pe = build_synthetic_pe32plus([("api-ms-win-core-file-l1-2-0.dll", ["CreateFile2"]), ("ole32.dll", ["CoTaskMemFree"])])
+        self.assertTrue(audit_mod.audit_pe_bytes(ok_pe, "apiset_ok.exe").ok)
+        bad_pe = build_synthetic_pe32plus([("KERNEL32.dll", ["CreateFileW"])])
+        self.assertFalse(audit_mod.audit_pe_bytes(bad_pe, "kernel32_bad.exe").ok)
 
     def test_repo_manifest_and_assets_validate_cleanly(self) -> None:
         # Verify the committed uwp/ directory's Package.appxmanifest + Assets/ pass exact dimension & capability checks!

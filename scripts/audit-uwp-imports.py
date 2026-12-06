@@ -38,6 +38,7 @@ ALLOWED_DLL_PATTERNS: tuple[str, ...] = (
     "ws2_32.dll",
     "robuffer.dll",
     "combase.dll",
+    "ole32.dll",
     "mmdevapi.dll",
     "xaudio2_9.dll",
     "mfplat.dll",
@@ -111,6 +112,17 @@ ALLOWED_EXACT_SYMBOLS: frozenset[str] = frozenset(
         "CreateFile2FromAppW",
         "VirtualAllocFromApp",
         "VirtualProtectFromApp",
+    }
+)
+
+# Windows 10 1809+ UWP WINAPI_PARTITION_APP exports resolved via WindowsApp.lib (api-ms-win-core-*.dll only,
+# never desktop kernel32.dll):
+ALLOWED_APISET_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "CreateFile2",
+        "CreateFileW",
+        "GetModuleHandleW",
+        "GetModuleHandleExW",
     }
 )
 
@@ -264,6 +276,8 @@ def audit_pe_bytes(data: bytes, path_label: str = "<memory>", require_gui: bool 
                 res.errors.append(f"Disallowed {kind} DLL for Xbox AppContainer: {dll!r}")
             for sym in syms:
                 if sym in ALLOWED_EXACT_SYMBOLS:
+                    continue
+                if dll_lower.startswith("api-ms-win-core-") and sym in ALLOWED_APISET_SYMBOLS:
                     continue
                 for prefix in BANNED_SYMBOL_PREFIXES:
                     if sym.startswith(prefix):
