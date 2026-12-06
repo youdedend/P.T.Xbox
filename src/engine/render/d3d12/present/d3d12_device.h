@@ -22,7 +22,11 @@ struct DeviceOptions {
     const uint8_t* luid = nullptr;
     bool debug = false;
     bool dred = false;
+#ifdef PT_XBOX_UWP
+    D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
+#else
     D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_12_0;
+#endif
     const wchar_t* queue_name = L"pt present queue";
     void (*device_created)(ID3D12Device* device, const uint8_t (&luid)[8]) = nullptr;
 };

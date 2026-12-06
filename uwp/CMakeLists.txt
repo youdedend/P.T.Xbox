@@ -26,7 +26,9 @@ target_include_directories(pt PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_BINARY_DIR}/generated")
 
-target_compile_definitions(pt PRIVATE SDL_MAIN_HANDLED)
+# The Xbox entry point always starts the inbox D3D12 backend (Feature Level 11_0 / SM 6.4).
+# This macro also wires rsettings.create_d3d12 and the D3D12 game hooks in src/main.cpp.
+target_compile_definitions(pt PRIVATE SDL_MAIN_HANDLED PT_D3D12_GAME=1)
 
 if(MSVC)
   target_compile_options(pt PRIVATE /W3 /utf-8 /EHsc)

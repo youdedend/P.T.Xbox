@@ -193,6 +193,9 @@ jobs:
 
       - name: Audit AppContainer PE imports, 66 DXIL shaders, pack & sign MSIX
         shell: pwsh
+        env:
+          XBOX_CERT_PFX_BASE64: ${{ secrets.XBOX_CERT_PFX_BASE64 }}
+          XBOX_CERT_PFX_PASSWORD: ${{ secrets.XBOX_CERT_PFX_PASSWORD }}
         run: |
           $pkgLog = Join-Path $env:RUNNER_TEMP "pkg-msix.log"
           pwsh -File scripts/package-msix.ps1 -BuildDir build-uwp -Config Release -OutDir dist -SkipBuild *>&1 | Tee-Object -FilePath $pkgLog

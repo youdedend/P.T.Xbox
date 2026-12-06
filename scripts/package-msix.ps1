@@ -91,6 +91,30 @@ if (-not (Test-Path $ptExe)) {
     throw "Staged executable not found at $ptExe"
 }
 
+$manifestFile = Join-Path $stageDir "AppxManifest.xml"
+if (-not (Test-Path $manifestFile)) {
+    $pkgManifest = Join-Path $stageDir "Package.appxmanifest"
+    if (Test-Path $pkgManifest) {
+        Move-Item -Path $pkgManifest -Destination $manifestFile -Force
+    } else {
+        Copy-Item -Path (Join-Path $repoRoot "uwp\Package.appxmanifest") -Destination $manifestFile -Force
+    }
+}
+
+# Every CI package version is strictly greater than previous signed builds, preserving
+# LocalState during Xbox in-place updates. Keep the checked-in manifest version for local builds.
+if ($env:GITHUB_RUN_NUMBER -match '^\d+$') {
+    $runNumber = [int]$env:GITHUB_RUN_NUMBER
+    if ($runNumber -gt 65535) { throw "GitHub run number $runNumber exceeds the MSIX version component limit." }
+    $packageVersion = "1.1.$runNumber.0"
+    $manifestXml = [System.Xml.XmlDocument]::new()
+    $manifestXml.PreserveWhitespace = $true
+    $manifestXml.Load($manifestFile)
+    $manifestXml.Package.Identity.SetAttribute("Version", $packageVersion)
+    $manifestXml.Save($manifestFile)
+    Write-Host "[package-msix] Stamped CI package version $packageVersion (GitHub run $runNumber)"
+}
+
 if ($GameDataDir -ne "") {
     if (-not (Test-Path $GameDataDir)) { throw "GameDataDir does not exist: $GameDataDir" }
     $destGame = Join-Path $stageDir "game"
@@ -109,16 +133,8 @@ if ($LASTEXITCODE -ne 0) {
 
 Copy-UwpVcLibs -StageDir $stageDir -BuildConfig $Config
 
-$manifestFile = Join-Path $stageDir "AppxManifest.xml"
-if (-not (Test-Path $manifestFile)) {
-    $pkgManifest = Join-Path $stageDir "Package.appxmanifest"
-    if (Test-Path $pkgManifest) {
-        Move-Item -Path $pkgManifest -Destination $manifestFile -Force
-    } else {
-        Copy-Item -Path (Join-Path $repoRoot "uwp\Package.appxmanifest") -Destination $manifestFile -Force
-    }
-}
-[xml]$manifestXml = Get-Content $manifestFile
+$manifestXml = [System.Xml.XmlDocument]::new()
+$manifestXml.Load($manifestFile)
 $pkgVersion = $manifestXml.Package.Identity.Version
 
 $absOutDir = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
@@ -132,22 +148,54 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if (-not $NoSign) {
-    if ($PfxPath -eq "") {
-        $certDir = Join-Path $repoRoot "certs"
-        $defaultPfx = Join-Path $certDir "PTPortDev.pfx"
-        if (-not (Test-Path $defaultPfx)) {
-            & (Join-Path $PSScriptRoot "new-dev-cert.ps1") -OutDir $certDir -Password $PfxPassword
-        }
-        $PfxPath = $defaultPfx
-        $cerSrc = Join-Path $certDir "PTPortDev.cer"
-        if (Test-Path $cerSrc) {
-            Copy-Item $cerSrc (Join-Path $absOutDir "PTPortDev.cer") -Force
-        }
+    $secretPfx = $env:XBOX_CERT_PFX_BASE64
+    $secretPassword = $env:XBOX_CERT_PFX_PASSWORD
+    $hasSecretPfx = -not [string]::IsNullOrWhiteSpace($secretPfx)
+    $hasSecretPassword = -not [string]::IsNullOrWhiteSpace($secretPassword)
+    if ($hasSecretPfx -ne $hasSecretPassword) {
+        throw "Set both XBOX_CERT_PFX_BASE64 and XBOX_CERT_PFX_PASSWORD, or neither to use the stable repository dev certificate."
     }
-    $signTool = Find-WindowsKitTool "signtool.exe"
-    & $signTool sign /v /fd SHA256 /f $PfxPath /p $PfxPassword $msixPath
-    if ($LASTEXITCODE -ne 0) {
-        throw "signtool.exe sign failed ($LASTEXITCODE)"
+
+    $temporaryPfx = $null
+    $signingCert = $null
+    try {
+        if ($hasSecretPfx) {
+            $temporaryPfx = Join-Path ([System.IO.Path]::GetTempPath()) ("pt_xbox_sign_" + [guid]::NewGuid().ToString("N") + ".pfx")
+            $pfxBytes = [System.Convert]::FromBase64String(($secretPfx -replace '\s', ''))
+            [System.IO.File]::WriteAllBytes($temporaryPfx, $pfxBytes)
+            $PfxPath = $temporaryPfx
+            $PfxPassword = $secretPassword
+            Write-Host "[package-msix] Using XBOX_CERT_PFX_BASE64 signing secret"
+        } elseif ([string]::IsNullOrWhiteSpace($PfxPath)) {
+            $PfxPath = Join-Path (Join-Path $repoRoot "uwp") "dev-signing.pfx"
+            $PfxPassword = "ptxboxdev"
+            Write-Host "[package-msix] Using stable repository Xbox Dev Mode signing identity"
+        }
+
+        if (-not (Test-Path $PfxPath)) { throw "Signing PFX not found: $PfxPath" }
+        $keyFlags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable -bor `
+                    [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+        $signingCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($PfxPath, $PfxPassword, $keyFlags)
+        if (-not $signingCert.HasPrivateKey) { throw "Signing PFX does not contain a private key." }
+        if ($signingCert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -ne "PTPortDev") {
+            throw "Signing certificate subject must match the MSIX Publisher CN=PTPortDev."
+        }
+        $cerPath = Join-Path $absOutDir "PTPortDev.cer"
+        [System.IO.File]::WriteAllBytes(
+            $cerPath,
+            $signingCert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert)
+        )
+
+        $signTool = Find-WindowsKitTool "signtool.exe"
+        & $signTool sign /v /fd SHA256 /f $PfxPath /p $PfxPassword $msixPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "signtool.exe sign failed ($LASTEXITCODE)"
+        }
+    } finally {
+        if ($signingCert) { $signingCert.Dispose() }
+        if ($temporaryPfx -and (Test-Path $temporaryPfx)) {
+            Remove-Item $temporaryPfx -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 

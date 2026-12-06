@@ -1,3 +1,7 @@
+#if defined(PT_XBOX_UWP) && !defined(PT_D3D12_GAME)
+#error "PT_XBOX_UWP requires PT_D3D12_GAME so rsettings.create_d3d12 is wired"
+#endif
+
 #ifdef PT_XBOX_UWP
 #define SDL_MAIN_HANDLED
 #endif
