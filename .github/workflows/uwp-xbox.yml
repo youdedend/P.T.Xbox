@@ -11,6 +11,8 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  SCCACHE_DIR: ${{ runner.temp }}\sccache
+  SCCACHE_CACHE_SIZE: "2G"
 
 jobs:
   build-uwp-msix:
@@ -27,6 +29,18 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Restore sccache & Whisper voice models
+        id: uwp-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}\sccache
+            build-uwp\voice
+            build-uwp\shaders
+          key: uwp-cache-v1-${{ github.sha }}
+          restore-keys: |
+            uwp-cache-v1-
+
       - name: Run Python AppContainer PE & manifest unit tests
         shell: pwsh
         run: |
@@ -39,7 +53,8 @@ jobs:
             $log = Join-Path $env:RUNNER_TEMP "$Label.log"
             & $Cmd *>&1 | Tee-Object -FilePath $log
             if ($LASTEXITCODE -ne 0) {
-              Get-Content $log -Tail 40 | ForEach-Object { Write-Host "::error title=$Label::$_" }
+              $msg = ((Get-Content $log -Tail 40) -join "%0A")
+              Write-Host "::error title=$Label::$msg"
               throw "$Label failed ($LASTEXITCODE)"
             }
           }
@@ -111,6 +126,13 @@ jobs:
           $hostTranslator = (Resolve-Path "build-host-dx12\Release\pt_spirv_to_hlsl.exe").Path
           $uwpLog = Join-Path $env:RUNNER_TEMP "uwp-build.log"
 
+          $launcherArgs = ""
+          $sccacheCmd = Get-Command sccache.exe -ErrorAction SilentlyContinue
+          if ($sccacheCmd) {
+            Write-Host "Using sccache at $($sccacheCmd.Source)"
+            $launcherArgs = "-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache"
+          }
+
           $bat = @"
           @echo off
           call "$vcvars" x64 uwp || exit /b 1
@@ -121,6 +143,7 @@ jobs:
             -DCMAKE_SYSTEM_VERSION=10.0 ^
             -DPT_XBOX_UWP=ON ^
             -DPT_DOWNLOAD_VOICE_MODELS=ON ^
+            $launcherArgs ^
             "-DPT_SPIRV_TO_HLSL_EXECUTABLE=$hostTranslator" || exit /b 2
           cmake --build build-uwp --target pt --parallel || exit /b 3
           "@
@@ -128,11 +151,27 @@ jobs:
           Set-Content -Path $batPath -Value $bat -Encoding ASCII
           & cmd.exe /c $batPath *>&1 | Tee-Object -FilePath $uwpLog
           if ($LASTEXITCODE -ne 0) {
-            $errLines = @(Get-Content $uwpLog | Where-Object { $_ -match '(error |fatal |CMake Error|FAILED:|LNK\d+|C\d{4}:)' } | Select-Object -Last 20)
-            $tailLines = @(Get-Content $uwpLog -Tail 20)
-            ($errLines + @("--- LOG TAIL ---") + $tailLines) | ForEach-Object { Write-Host "::error title=uwp-build::$_" }
+            $errLines = @(Get-Content $uwpLog | Where-Object {
+              $_ -notmatch ': warning (C|LNK)\d+' -and
+              $_ -match '(: error |: fatal error |CMake Error|FAILED:|error LNK\d+|error D\d+|dxv\.exe|dxc\.exe)'
+            } | Select-Object -Last 45)
+            $tailLines = @(Get-Content $uwpLog -Tail 35)
+            if ($errLines.Count -gt 0) {
+              Write-Host ("::error title=uwp-errors::" + ($errLines -join "%0A"))
+            }
+            Write-Host ("::error title=uwp-tail::" + ($tailLines -join "%0A"))
             throw "WindowsStore UWP build failed with exit code $LASTEXITCODE"
           }
+
+      - name: Save sccache & Whisper voice models
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}\sccache
+            build-uwp\voice
+            build-uwp\shaders
+          key: ${{ steps.uwp-cache.outputs.cache-primary-key }}
 
       - name: Audit AppContainer PE imports, 66 DXIL shaders, pack & sign MSIX
         shell: pwsh
@@ -140,7 +179,8 @@ jobs:
           $pkgLog = Join-Path $env:RUNNER_TEMP "pkg-msix.log"
           pwsh -File scripts/package-msix.ps1 -BuildDir build-uwp -Config Release -OutDir dist -SkipBuild *>&1 | Tee-Object -FilePath $pkgLog
           if ($LASTEXITCODE -ne 0) {
-            Get-Content $pkgLog -Tail 35 | ForEach-Object { Write-Host "::error title=package-msix::$_" }
+            $msg = ((Get-Content $pkgLog -Tail 45) -join "%0A")
+            Write-Host "::error title=package-msix::$msg"
             throw "package-msix failed ($LASTEXITCODE)"
           }
           Get-ChildItem dist
