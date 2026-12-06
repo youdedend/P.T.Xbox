@@ -292,6 +292,9 @@ else()
   target_compile_definitions(pt_thirdparty PUBLIC VK_NO_PROTOTYPES IMGUI_DISABLE_WIN32_FUNCTIONS)
   set_source_files_properties(${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
     PROPERTIES COMPILE_DEFINITIONS "WINAPI_FAMILY=WINAPI_FAMILY_APP;__WINRT__=1")
+  # Pure ISO C Lua 5.1 inside Xbox AppContainer (disables LUA_DL_DLL LoadLibraryA and _popen):
+  set_source_files_properties(${LUA51_SOURCES}
+    PROPERTIES COMPILE_DEFINITIONS "LUA_ANSI")
   target_link_libraries(pt_thirdparty PUBLIC whisper)
 endif()
 # the decompressor's C build alone (its x86-64 assembly is for GCC and Clang)
