@@ -1,13 +1,25 @@
 # Xbox Series X|S Dev Mode UWP executable and MSIX layout staging (PT_XBOX_UWP=ON).
-# Only uwp_main.cpp compiles with /ZW (C++/CX WinRT CoreWindow / HdmiDisplayInformation bridge);
+# Only uwp_main.cpp compiles with /ZW (C++/CX WinRT CoreWindow / HdmiDisplayInformation bridge),
+# isolated in an OBJECT library at C++17 because MSVC forbids /ZW with /std:c++20 (error D8016).
 # src/main.cpp, uwp_fs.cpp, uwp_net_log.cpp, and uwp_pkg_extract.cpp compile as pure ISO C++20.
+
+add_library(pt_uwp_winrt OBJECT "${CMAKE_CURRENT_SOURCE_DIR}/uwp_main.cpp")
+set_target_properties(pt_uwp_winrt PROPERTIES
+  CXX_STANDARD 17
+  CXX_STANDARD_REQUIRED ON)
+target_include_directories(pt_uwp_winrt PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(pt_uwp_winrt PRIVATE SDL3::SDL3-static)
+if(MSVC)
+  target_compile_options(pt_uwp_winrt PRIVATE /W3 /utf-8 /ZW /EHsc)
+endif()
 
 add_executable(pt WIN32
   "${CMAKE_SOURCE_DIR}/src/main.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/uwp_main.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/uwp_fs.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/uwp_net_log.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/uwp_pkg_extract.cpp")
+  "${CMAKE_CURRENT_SOURCE_DIR}/uwp_pkg_extract.cpp"
+  $<TARGET_OBJECTS:pt_uwp_winrt>)
 
 target_include_directories(pt PRIVATE
   "${CMAKE_SOURCE_DIR}/src"
@@ -18,8 +30,6 @@ target_compile_definitions(pt PRIVATE SDL_MAIN_HANDLED)
 
 if(MSVC)
   target_compile_options(pt PRIVATE /W3 /utf-8 /EHsc)
-  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/uwp_main.cpp" PROPERTIES
-    COMPILE_OPTIONS "/ZW;/EHsc")
   if(CMAKE_GENERATOR MATCHES "Visual Studio")
     # Prevent MSBuild WindowsStore defaults from enabling /ZW on pure ISO C++20 translation units.
     set_source_files_properties(

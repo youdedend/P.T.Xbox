@@ -41,7 +41,16 @@ FetchContent_Declare(lua51 URL https://www.lua.org/ftp/lua-5.1.5.tar.gz
   URL_HASH SHA256=2640fc56a795f29d28ef15e13c34a47e223960b0240e8cb0a82d9b0738695333)
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(sdl3 zlib)
+if(PT_XBOX_UWP)
+  # SternXD/SDL3-uwp compiles its WinRT backend with /ZW (C++/CX), which requires /std:c++17 (MSVC D8016 forbids /std:c++20 + /ZW).
+  set(_pt_prev_cxx_standard "${CMAKE_CXX_STANDARD}")
+  set(CMAKE_CXX_STANDARD 17)
+  FetchContent_MakeAvailable(sdl3 zlib)
+  set_target_properties(SDL3-static PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_CXX_STANDARD "${_pt_prev_cxx_standard}")
+else()
+  FetchContent_MakeAvailable(sdl3 zlib)
+endif()
 
 # The DS4's Bluetooth speaker consumes SBC frames, not its USB headset PCM endpoint.
 FetchContent_Declare(google_sbc URL https://github.com/google/libsbc/archive/6e505650145c9973d08a0bdd5e5f5e1914305e40.tar.gz
