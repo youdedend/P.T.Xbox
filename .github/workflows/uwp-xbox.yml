@@ -152,6 +152,10 @@ jobs:
           Set-Content -Path $batPath -Value $bat -Encoding ASCII
           & cmd.exe /c $batPath *>&1 | Tee-Object -FilePath $uwpLog
           if ($LASTEXITCODE -ne 0) {
+            $failedTargets = @(Get-Content $uwpLog | Where-Object { $_ -match '^FAILED:' } | Select-Object -First 40)
+            if ($failedTargets.Count -gt 0) {
+              Write-Host ("::error title=uwp-failed-targets::" + ($failedTargets -join "%0A"))
+            }
             $errLines = @(Get-Content $uwpLog | Where-Object {
               $_ -notmatch ': warning (C|LNK)\d+' -and
               $_ -match '(: error |: fatal error |CMake Error|FAILED:|error LNK\d+|error D\d+|dxv\.exe|dxc\.exe)'

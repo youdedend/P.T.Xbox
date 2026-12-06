@@ -11,20 +11,22 @@ struct CD3DX12_RESOURCE_BARRIER : public D3D12_RESOURCE_BARRIER {
         UINT subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
         D3D12_RESOURCE_BARRIER_FLAGS flags = D3D12_RESOURCE_BARRIER_FLAG_NONE) noexcept {
         CD3DX12_RESOURCE_BARRIER result{};
-        result.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        result.Flags = flags;
-        result.Transition.pResource = pResource;
-        result.Transition.StateBefore = stateBefore;
-        result.Transition.StateAfter = stateAfter;
-        result.Transition.Subresource = subresource;
+        D3D12_RESOURCE_BARRIER& barrier = result;
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Flags = flags;
+        barrier.Transition.pResource = pResource;
+        barrier.Transition.StateBefore = stateBefore;
+        barrier.Transition.StateAfter = stateAfter;
+        barrier.Transition.Subresource = subresource;
         return result;
     }
 
     static inline CD3DX12_RESOURCE_BARRIER UAV(ID3D12Resource* pResource) noexcept {
         CD3DX12_RESOURCE_BARRIER result{};
-        result.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        result.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        result.UAV.pResource = pResource;
+        D3D12_RESOURCE_BARRIER& barrier = result;
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+        barrier.UAV.pResource = pResource;
         return result;
     }
 };

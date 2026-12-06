@@ -258,6 +258,12 @@ bool UpscaleHost::AddExtension(std::vector<const char*>& extensions, const char*
     return true;
 }
 
+#ifdef PT_NO_VULKAN
+std::string UpscaleHost::MissingFeature(const DeviceFeatureSet&) const { return {}; }
+void UpscaleHost::DeviceSetup(VkInstance, VkPhysicalDevice, std::vector<const char*>&, VkPhysicalDeviceFeatures2&) {}
+void UpscaleHost::DeviceQueues(VkPhysicalDevice, VkSurfaceKHR, uint32_t, std::vector<VkDeviceQueueCreateInfo>&) {}
+void UpscaleHost::DeviceCreated(vk::Context&) {}
+#else
 namespace {
 
 template <typename T>
@@ -319,11 +325,6 @@ std::string UpscaleHost::MissingFeature(const DeviceFeatureSet& wanted) const {
     return {};
 }
 
-#ifdef PT_NO_VULKAN
-void UpscaleHost::DeviceSetup(VkInstance, VkPhysicalDevice, std::vector<const char*>&, VkPhysicalDeviceFeatures2&) {}
-void UpscaleHost::DeviceQueues(VkPhysicalDevice, VkSurfaceKHR, uint32_t, std::vector<VkDeviceQueueCreateInfo>&) {}
-void UpscaleHost::DeviceCreated(vk::Context&) {}
-#else
 void UpscaleHost::DeviceSetup(VkInstance instance, VkPhysicalDevice physical, std::vector<const char*>& extensions,
                               VkPhysicalDeviceFeatures2& features) {
     uint32_t count = 0;

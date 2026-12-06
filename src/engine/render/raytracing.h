@@ -81,6 +81,7 @@ void SetD3D12RayTracingFactory(RayTracingFactory factory);
 bool D3D12RayTracingAvailable();
 std::unique_ptr<RayTracing> CreateRayTracing(gpu::Device& device);
 
+#ifndef PT_NO_VULKAN
 class VkRayTracing final : public RayTracing {
 public:
     bool Init(gpu::Device& device, gpu::BindingLayoutHandle textures_layout, gpu::BindingLayoutHandle frame_layout) override;
@@ -161,5 +162,6 @@ private:
     RtStats stats_;
     std::chrono::steady_clock::time_point retry_after_{};
 };
+#endif
 
 }
