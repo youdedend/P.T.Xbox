@@ -1,6 +1,8 @@
 # Release support is mandatory on Windows; this file is also exercised by the isolated policy tests.
 if(DEFINED PT_UPSCALER_POLICY_WINDOWS)
   set(pt_upscaler_policy_windows ${PT_UPSCALER_POLICY_WINDOWS})
+elseif(PT_XBOX_UWP)
+  set(pt_upscaler_policy_windows FALSE)
 else()
   set(pt_upscaler_policy_windows ${WIN32})
 endif()

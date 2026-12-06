@@ -122,8 +122,6 @@ add_custom_target(pt_build_id
 
 if(PT_XBOX_UWP)
   include(cmake/D3D12.cmake)
-  include(cmake/Upscalers.cmake)
-  include(cmake/OpenXR.cmake)
 
   file(GLOB PT_SHADERS CONFIGURE_DEPENDS shaders/*.vert shaders/*.frag shaders/*.comp)
   set(PT_SPIRV_DIR ${CMAKE_BINARY_DIR}/shaders)

@@ -128,9 +128,9 @@ jobs:
           Set-Content -Path $batPath -Value $bat -Encoding ASCII
           & cmd.exe /c $batPath *>&1 | Tee-Object -FilePath $uwpLog
           if ($LASTEXITCODE -ne 0) {
-            $errLines = Get-Content $uwpLog | Where-Object { $_ -match '(error |fatal |CMake Error|FAILED:|LNK\d+|C\d{4}:)' } | Select-Object -Last 35
-            if (-not $errLines) { $errLines = Get-Content $uwpLog -Tail 35 }
-            $errLines | ForEach-Object { Write-Host "::error title=uwp-build::$_" }
+            $errLines = @(Get-Content $uwpLog | Where-Object { $_ -match '(error |fatal |CMake Error|FAILED:|LNK\d+|C\d{4}:)' } | Select-Object -Last 20)
+            $tailLines = @(Get-Content $uwpLog -Tail 20)
+            ($errLines + @("--- LOG TAIL ---") + $tailLines) | ForEach-Object { Write-Host "::error title=uwp-build::$_" }
             throw "WindowsStore UWP build failed with exit code $LASTEXITCODE"
           }
 
