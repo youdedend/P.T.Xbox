@@ -104,7 +104,16 @@ if ($LASTEXITCODE -ne 0) {
 
 Copy-UwpVcLibs -StageDir $stageDir -BuildConfig $Config
 
-[xml]$manifestXml = Get-Content (Join-Path $stageDir "Package.appxmanifest")
+$manifestFile = Join-Path $stageDir "AppxManifest.xml"
+if (-not (Test-Path $manifestFile)) {
+    $pkgManifest = Join-Path $stageDir "Package.appxmanifest"
+    if (Test-Path $pkgManifest) {
+        Move-Item -Path $pkgManifest -Destination $manifestFile -Force
+    } else {
+        Copy-Item -Path (Join-Path $repoRoot "uwp\Package.appxmanifest") -Destination $manifestFile -Force
+    }
+}
+[xml]$manifestXml = Get-Content $manifestFile
 $pkgVersion = $manifestXml.Package.Identity.Version
 
 $absOutDir = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }

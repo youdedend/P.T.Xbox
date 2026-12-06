@@ -299,9 +299,11 @@ def _read_png_dimensions(path: pathlib.Path) -> tuple[int, int]:
 
 def audit_stage_dir(stage_dir: pathlib.Path, expect_shader_count: int | None = None) -> list[str]:
     errors: list[str] = []
-    manifest = stage_dir / "Package.appxmanifest"
+    manifest = stage_dir / "AppxManifest.xml"
     if not manifest.is_file():
-        return [f"Missing {manifest}"]
+        manifest = stage_dir / "Package.appxmanifest"
+    if not manifest.is_file():
+        return [f"Missing AppxManifest.xml in {stage_dir}"]
 
     raw_xml = manifest.read_text(encoding="utf-8")
     if "runFullTrust" in raw_xml or "broadFileSystemAccess" in raw_xml:
