@@ -69,8 +69,8 @@
     <Capability Name="internetClientServer" />
     <Capability Name="privateNetworkClientServer" />
     <uap:Capability Name="removableStorage" />
-    <DeviceCapability Name="microphone" />
     <rescap:Capability Name="expandedResources" />
     <rescap:Capability Name="broadFileSystemAccess" />
+    <DeviceCapability Name="microphone" />
   </Capabilities>
 </Package>
