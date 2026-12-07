@@ -14,6 +14,11 @@ struct SDL_AudioStream;
 namespace pt::audio {
 
 class SpatialOutput;
+#ifdef PT_XBOX_UWP
+namespace uwp {
+class XAudio2Output;
+}
+#endif
 
 class AudioOutput {
 public:
@@ -31,7 +36,12 @@ public:
     using ObjectRenderFunction = std::function<void(float* bed, uint32_t frames, AudioObjectMix& mix)>;
     bool Open(uint32_t sample_rate, bool surround, RenderFunction render, ObjectRenderFunction object_render = nullptr);
     void Close();
-    bool IsOpen() const { return stream_ != nullptr || spatial_ != nullptr; }
+    bool IsOpen() const {
+#ifdef PT_XBOX_UWP
+        if (xaudio2_ && xaudio2_->IsOpen()) return true;
+#endif
+        return stream_ != nullptr || spatial_ != nullptr;
+    }
     uint32_t Channels() const { return channels_; }
     const std::string& DeviceName() const { return device_name_; }
     OutputPick Pick() const { return pick_; }
@@ -47,6 +57,9 @@ private:
     std::vector<float> buffer_;
     uint32_t channels_ = 2;
     std::unique_ptr<SpatialOutput> spatial_;
+#ifdef PT_XBOX_UWP
+    std::unique_ptr<uwp::XAudio2Output> xaudio2_;
+#endif
     std::string device_name_;
     std::string device_endpoint_id_;
     OutputPick pick_ = OutputPick::SystemDefault;

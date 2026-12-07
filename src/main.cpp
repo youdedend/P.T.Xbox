@@ -7213,6 +7213,9 @@ int RunGame(App& app, pt::Vfs& vfs) {
     const bool audio_device_now = app.window && pt::devices::WaitAudio(0.25);
     bool audio_device_pending = app.window && !audio_device_now;
     if (audio_device_pending) pt::LogWarn("audio: the audio devices are still starting; the sound opens its device when they are ready");
+#ifdef PT_XBOX_UWP
+    pt::uwp::BootLog("audio init: begin (XAudio2 backend)");
+#endif
     if ((app.window || options.audio_offline) && sound.Init(audio_device_now, "Eng", app.settings.audio.surround || app.settings.audio.spatial)) {
         sound.System().SetMasterVolume(app.settings.audio.volume);
         if (options.seed) {
@@ -7222,6 +7225,15 @@ int RunGame(App& app, pt::Vfs& vfs) {
         game.Stages().ForEachStage([&](pt::game::Stage& stage) { sound.OnStageLoaded(stage); });
     }
     if (!sound.Ready()) audio_device_pending = false;
+#ifdef PT_XBOX_UWP
+    {
+        char crumb[192];
+        std::snprintf(crumb, sizeof(crumb), "audio init: done -- ready=%d device_open=%d device='%s'",
+                      sound.Ready() ? 1 : 0, sound.System().DeviceOpen() ? 1 : 0,
+                      sound.System().OutputDeviceName().c_str());
+        pt::uwp::BootLog(crumb);
+    }
+#endif
     pt::boot::Phase("sound");
     game.Demos().time_scale = options.demo_rate;
     pt::game::GameUi ui;

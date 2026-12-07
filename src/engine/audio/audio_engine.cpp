@@ -9,6 +9,9 @@
 #include "engine/audio/channel_layout.h"
 #include "engine/audio/playback_endpoints.h"
 #include "engine/audio/spatial_output.h"
+#ifdef PT_XBOX_UWP
+#include "engine/audio/uwp_audio_xaudio2.h"
+#endif
 #include "engine/core/log.h"
 #include "engine/platform/device_start.h"
 #include "engine/platform/sdl_diag.h"
@@ -27,12 +30,54 @@ bool AudioOutput::Open(uint32_t sample_rate, bool surround, RenderFunction rende
         LogWarn("audio: the audio devices are still starting (surround requested: {})", surround);
         return false;
     }
+#ifdef PT_XBOX_UWP
+    // Xbox UWP takes the XAudio2 path below and never touches SDL's audio subsystem: SDL's WinRT
+    // WASAPI backend deadlocks the calling thread in WASAPI_ProxyToManagementThread, and no wait
+    // bounded inside the management thread can rescue the caller. Skipping EnsureAudio also keeps
+    // SDL from spawning that management thread at all.
+    LogInfo("audio: xbox uwp uses XAudio2 2.9; SDL's WASAPI backend is not started");
+#else
     if (!devices::EnsureAudio()) {
         LogError("audio: SDL audio init failed (surround requested: {}): {} (audio drivers built in: {})", surround,
                  SDL_GetError(), SdlCompiledAudioDrivers());
         return false;
     }
+#endif
     render_ = std::move(render);
+#ifdef PT_XBOX_UWP
+    // XAudio2 first, and on success return immediately: enumerating SDL's endpoints would run the
+    // WinRT DeviceWatcher path, whose completion wait is the other unbounded blocking call.
+    {
+        // The mastering voice stays stereo: P.T.'s renderer downmixes its surround bed to the
+        // channel count it is given, and the console's own mixer does the spatialisation.
+        constexpr uint32_t xaudio2_channels = 2;
+        xaudio2_ = std::make_unique<uwp::XAudio2Output>();
+        LogInfo("audio: opening XAudio2 playback (surround requested: {}, channels: {})", surround,
+                xaudio2_channels);
+        const auto open_started = std::chrono::steady_clock::now();
+        const bool opened = xaudio2_->Open(sample_rate, xaudio2_channels,
+                                           [this](float* out, uint32_t frames, uint32_t channels) {
+                                               if (render_) render_(out, frames, channels);
+                                           });
+        const double open_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - open_started).count();
+        if (opened) {
+            channels_ = xaudio2_->Channels();
+            device_name_ = xaudio2_->DeviceName();
+            device_endpoint_id_.clear();
+            pick_ = OutputPick::SystemDefault;
+            LogInfo("audio: XAudio2 playback opened in {:.1f} ms ({} Hz, {} channels)", open_ms,
+                    xaudio2_->SampleRate(), channels_);
+            LogOutput("XAudio2 2.9");
+            return true;
+        }
+        xaudio2_.reset();
+        LogWarn("audio: XAudio2 could not open after {:.1f} ms; continuing without sound", open_ms);
+        channels_ = 2;
+        render_ = {};
+        return false;
+    }
+#endif
     std::vector<uint32_t> sdl_ids;
     const std::vector<PlaybackEndpoint> endpoints = ListPlaybackEndpoints(&sdl_ids);
     const OutputSelection selection = SelectPlaybackEndpoint(endpoints, preferred_device_);
@@ -227,6 +272,13 @@ void AudioOutput::LogOutput(const char* path) const {
 }
 
 bool AudioOutput::Poll(uint64_t now_ns) {
+#ifdef PT_XBOX_UWP
+    // No hotplug polling on the console: it would call SDL_GetAudioPlaybackDevices, which runs the
+    // WinRT DeviceWatcher enumeration whose completion wait is unbounded. XAudio2 follows the
+    // console's audio settings on its own.
+    (void)now_ns;
+    return false;
+#endif
     if (!IsOpen() || now_ns < next_poll_ns_) return false;
     next_poll_ns_ = now_ns + 1'000'000'000ull;
     const auto listed = [](uint32_t id, const std::string& name) {
@@ -277,6 +329,12 @@ bool AudioOutput::Poll(uint64_t now_ns) {
 }
 
 void AudioOutput::Close() {
+#ifdef PT_XBOX_UWP
+    if (xaudio2_) {
+        xaudio2_->Close();
+        xaudio2_.reset();
+    }
+#endif
     spatial_.reset();
     if (stream_) {
         SDL_UnbindAudioStream(stream_);

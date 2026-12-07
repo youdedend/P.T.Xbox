@@ -70,6 +70,17 @@ void SetDone(std::atomic<int>& state) {
 
 bool StartAudioHere(std::string_view where) {
     const auto started = Clock::now();
+#ifdef PT_XBOX_UWP
+    // Xbox UWP plays through XAudio2 (engine/audio/uwp_audio_xaudio2.cpp). SDL_InitSubSystem(
+    // SDL_INIT_AUDIO) would select the WinRT WASAPI backend and spawn its manager thread, which is
+    // exactly the thread that never completes an activation on the console. Starting nothing here
+    // keeps the boot log honest: "audio devices" reports the XAudio2 path instead of a fake SDL
+    // driver name.
+    (void)where;
+    const double seconds = Since(started);
+    LogInfo("boot: {}", boot::PhaseText("audio devices", seconds, "XAudio2 2.9 (SDL WASAPI not started)"));
+    return true;
+#else
     const bool ok = SDL_InitSubSystem(SDL_INIT_AUDIO);
     if (const uint32_t delay = TestDelay("PT_TEST_SLOW_AUDIO_MS")) {
         LogInfo("boot: the audio start is held {} ms (PT_TEST_SLOW_AUDIO_MS)", delay);
@@ -85,6 +96,7 @@ bool StartAudioHere(std::string_view where) {
     }
     if (seconds > 2.0) LogWarn("boot: the audio devices took {:.1f} s to start", seconds);
     return ok;
+#endif
 }
 
 bool StartGamepadsHere(std::string_view where) {

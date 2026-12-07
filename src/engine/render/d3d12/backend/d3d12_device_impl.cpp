@@ -1142,6 +1142,16 @@ bool DeviceImpl::EndFrame(uint32_t slot, RenderTarget* final_image) {
     active_->Marker(pt::d3d12::LatencyMarker::RenderSubmitEnd, in.frame_id);
     uint64_t consumed = 0;
     const pt::d3d12::PresentResult r = active_->Present(in, consumed);
+#ifdef PT_XBOX_UWP
+    // The first three presents are the only proof we get from the console that gameplay is
+    // actually on screen, so write them straight into pt_boot.log, which is flushed per call and
+    // survives a later hang.
+    if ((r == pt::d3d12::PresentResult::Ok || r == pt::d3d12::PresentResult::Occluded) && in.frame_id <= 3) {
+        char crumb[96];
+        std::snprintf(crumb, sizeof(crumb), "gameplay frame %u presented", static_cast<unsigned>(in.frame_id));
+        pt::uwp::BootLog(crumb);
+    }
+#endif
     if (r == pt::d3d12::PresentResult::Lost) {
         DeviceLost("present");
     }

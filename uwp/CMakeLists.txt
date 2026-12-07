@@ -58,6 +58,9 @@ target_link_libraries(pt PRIVATE
   pt_engine
   zlibstatic
   WindowsApp.lib
+  # XAudio2 2.9 is the console's native mixer and the only audio path used on Xbox UWP; SDL's
+  # WinRT WASAPI backend deadlocks the calling thread before it can return.
+  xaudio2.lib
   vccorlib$<$<CONFIG:Debug>:d>.lib
   msvcrt$<$<CONFIG:Debug>:d>.lib)
 

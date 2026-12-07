@@ -240,3 +240,53 @@ never let the user choose a folder. Drives were only probed at their roots.
   `(X) Rescan USB and DevelopmentFiles`, `(B) Exit`, the exact expected filenames
   (`chunk1.psarc` + `texture.qar`), and status text. Gamepad buttons and keyboard equivalents both
   drive it.
+
+## 22. Bounding the waits inside the management thread is not enough (XAudio2 replaces WASAPI)
+
+**Symptom (verified on Xbox Series S, build `5d249ba`):** the game loaded completely and entered
+`run: game loop enter`, then sat in `audio: opening playback` for **three full minutes** until the
+player quit. Neither `audio: opened in N ms` nor `audio: no playback device` ever printed.
+
+That last detail is the diagnosis. §20 bounded the *activation* wait inside SDL's WASAPI management
+thread, and the run still hung — so the wedge was never only there:
+
+```c
+if (wait_on_result) {
+    SDL_WaitSemaphore(pending->task_complete_sem);   // SDL_wasapi.c, no timeout
+```
+
+`SDL_OpenAudioDevice` runs on the **game** thread and blocks in `WASAPI_ProxyToManagementThread`
+waiting for a task-completion semaphore. If the management thread cannot finish the task — because
+`ActivateAudioInterfaceAsync` never completes for playback endpoints on the console — the game
+thread waits for ever. Bounding the inner wait changes nothing about the outer one, and neither
+wait can be rescued without rewriting SDL's WinRT audio backend. `SDL_WasapiDeviceEventHandler`
+(enumeration, used by `SDL_GetAudioPlaybackDevices`) has the same unbounded shape.
+
+**Fix: stop using SDL audio on Xbox.** `engine/audio/uwp_audio_xaudio2.cpp` implements the playback
+path on **XAudio2 2.9**, the console's own in-process mixer:
+
+- `XAudio2Create` -> `CreateMasteringVoice` (48 kHz, stereo, `AudioCategory_GameEffects`) ->
+  `CreateSourceVoice` (48 kHz, 2 ch, IEEE float — the renderer's own format, so there is no
+  conversion stage).
+- A 3-slot ring, **two buffers queued before `Start`**. This part is load-bearing: XAudio2 only
+  signals `OnBufferEnd` for a buffer that actually finished, so a single-buffer ring starves after
+  one ~10 ms period and then plays silence for ever. A host simulation of the ring (300 mixer
+  ticks) confirms 151 refills per buffer with no starvation and no double submit.
+- `#ifdef PT_XBOX_UWP` returns from `AudioOutput::Open` on **both** the success and the failure
+  path, so SDL's endpoint enumeration, `SDL_OpenAudioDevice` and WASAPI_ProxyToManagementThread are
+  unreachable on the console. `StartAudioHere` also no longer calls
+  `SDL_InitSubSystem(SDL_INIT_AUDIO)`, so the management thread is never even spawned.
+- `Poll()` is a no-op on UWP: hotplug polling would call `SDL_GetAudioPlaybackDevices`, i.e. the
+  other unbounded wait.
+- Every failure (`XAudio2Create`, `CreateMasteringVoice`, `CreateSourceVoice`, `Start`,
+  `SubmitSourceBuffer`, `OnVoiceError`) logs its `HRESULT` by name and returns `false`, which
+  `SoundSystem::OpenDevice` already turns into "no playback device, offline rendering only".
+
+**Rule:** when a third-party backend deadlocks, bounding its internal waits is not a fix — the
+unbounded wait is often on *your* side of the call. Verify by asking what the caller blocks on.
+Rule out the hang locally with a host simulation of the algorithm before spending a hardware trip.
+
+**Breadcrumbs that survive a hang.** `pt.log` is written with `fflush` per line, but the
+`pt_boot.log` mirror only relays Warn/Error. `uwp::BootLog` opens, writes and closes per call, so it
+survives any later hang. Builds now write `audio init: begin`, `audio init: done -- ready=..`,
+`audio: xaudio2: ...` step lines, and `gameplay frame 1/2/3 presented` for the first three presents.
