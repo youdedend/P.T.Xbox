@@ -668,8 +668,19 @@ void Renderer::RecheckOutput() {
 void Renderer::SetVsync(bool enabled) {
     if(settings_.vsync == enabled) return;
     settings_.vsync = enabled;
+#ifdef PT_XBOX_UWP
+    // On the console VSync is Present's SyncInterval, nothing more. Recreating the CoreWindow
+    // swapchain to change it is what produced DXGI_ERROR_DEVICE_RESET (0x887A0007) on hardware:
+    // a recreated UWP swapchain presenting with tearing flags wedges SraKmd_arden. The presenter
+    // already reads settings_.vsync every frame, so switching to SyncInterval 0 takes effect on
+    // the very next Present with no recreate, no GPU idle wait, and no device loss.
+    if (d3d12_) d3d12_->SetVsync(enabled);
+    LogInfo("display: VSync {} (SyncInterval change, no swapchain recreate)", enabled ? "on" : "off");
+    return;
+#else
     if(window_) swapchain_dirty_ = true;
     LogInfo("display: VSync {} (applied at next frame)", enabled ? "on" : "off");
+#endif
 }
 
 void Renderer::Resize(uint32_t width, uint32_t height) {

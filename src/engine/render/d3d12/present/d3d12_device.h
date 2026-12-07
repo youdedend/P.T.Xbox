@@ -44,7 +44,18 @@ public:
     bool Valid() const { return device_ != nullptr; }
 
     bool ShaderModel(D3D_SHADER_MODEL wanted) const;
+    // On a UWP CoreWindow, tearing is never safe regardless of what the factory advertises.
+    // CheckFeatureSupport can report DXGI_FEATURE_PRESENT_ALLOW_TEARING as available on console
+    // (the log line in Create records exactly what it said), and every 3D-frame-generation
+    // presenter keys its swapchain flags straight off this answer. Reporting false here is the one
+    // place that stops all of them from building a tearing CoreWindow swapchain, which resets the
+    // device with DXGI_ERROR_DEVICE_RESET (0x887A0007). Presenters may still present at
+    // SyncInterval 0; they just never set the tearing flag.
+#ifdef PT_XBOX_UWP
+    bool TearingSupported() const { return false; }
+#else
     bool TearingSupported() const { return tearing_; }
+#endif
     bool Removed(std::string* reason = nullptr) const;
 
     bool CreateSharedTexture(DXGI_FORMAT format, uint32_t width, uint32_t height, const wchar_t* name, ComPtr<ID3D12Resource>& out,

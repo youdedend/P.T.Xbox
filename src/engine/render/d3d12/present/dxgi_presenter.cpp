@@ -25,7 +25,15 @@ bool DxgiPresenter::GetBuffers(std::string& error) {
 }
 
 bool DxgiPresenter::Create(const SwapchainDesc& desc, std::string& error) {
+#ifdef PT_XBOX_UWP
+    // NEVER request a tearing swapchain on a UWP CoreWindow. The console's KMD (SraKmd_arden)
+    // raises DXGI_ERROR_DEVICE_RESET (0x887A0007) when a recreated CoreWindow swapchain presents
+    // with DXGI_PRESENT_ALLOW_TEARING -- verified on hardware, build d95cfab, at the moment VSync
+    // was switched off. VSync on the console is expressed by the Present SyncInterval alone.
+    const UINT flags = 0;
+#else
     UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+#endif
     if (swapchain_ && desc.window == desc_.window) {
 #ifdef PT_XBOX_UWP
         device_.WaitIdle(1800);
@@ -222,13 +230,17 @@ PresentResult DxgiPresenter::Present(const FrameInputs& in, uint64_t& consumed_v
     queue->Signal(fence_.Get(), fence_value_);
     rec.value = fence_value_;
     consumed_value = fence_value_;
-    const bool tear = !desc_.vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
 #ifdef PT_XBOX_UWP
-    const UINT sync_interval = (desc_.vsync || !tear) ? 1 : 0;
-#else
+    // Toggling VSync is a SyncInterval change on the existing flip-model swapchain: never a
+    // recreate, and never a tearing flag. Present(0, 0) still runs the console at the panel rate
+    // while letting the frame arrive as soon as it is ready.
     const UINT sync_interval = desc_.vsync ? 1 : 0;
-#endif
+    const HRESULT hr = swapchain_->Present(sync_interval, 0);
+#else
+    const bool tear = !desc_.vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
+    const UINT sync_interval = desc_.vsync ? 1 : 0;
     const HRESULT hr = swapchain_->Present(sync_interval, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
+#endif
     if (!present_status_seen_ || hr != last_present_status_) {
         if (present_status_logs_ < 32) {
             ++present_status_logs_;

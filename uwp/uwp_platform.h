@@ -111,6 +111,11 @@ void BroadcastNetLog(std::string_view line);
 // RunXboxUwpMain milestones (SDL_Init, GetHdmiDisplayMode, SDL_CreateWindow,
 // GetCurrentCoreWindowUnknown, D3D12 device, CreateSwapChainForCoreWindow, Frame 0).
 void BootLog(const char* message);
+
+// Milliseconds since the Unix epoch, from GetSystemTimePreciseAsFileTime. Used by the Safe Mode
+// guard to measure how long the previous session ran before Safe Mode latches; a console session
+// usually ends outside our shutdown path, so wall-clock is the only evidence available.
+int64_t NowUtcMillis();
 inline void BootLog(const std::string& message) { BootLog(message.c_str()); }
 
 // Last startup step, as a constant string literal, for the SEH report. Every step is also

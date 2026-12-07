@@ -388,3 +388,133 @@ ImGui navigation (`ImGui_ImplSDL3_SetGamepadMode(AutoAll)` + `ImGuiKey_Gamepad*`
 the gamepad and joystick counts, and `input: WGI gamepad connected (count=N)` goes to `pt.log` and
 `pt_boot.log` the moment a pad opens. "0 gamepads" alone cannot distinguish "hint not set" from
 "pad genuinely absent" — which is what cost this hardware trip.
+
+## 25. Turning VSync off presents with `DXGI_ERROR_DEVICE_RESET` (`0x887A0007`)
+
+The Xbox crash in `pt.log.txt` was a three-line sequence that looks completely benign:
+
+```
+render: VSync off (applied at next frame)
+render: swapchain 1920x1080, 3 buffers, v-sync off, tearing allowed
+render: Present returned 0x887a0005 / device lost at present
+```
+
+`0x887A0005` is `DXGI_ERROR_DEVICE_REMOVED` surfacing from `Present`; the reset underneath it is
+`0x887A0007`. The trigger is the *tearing* flag, not VSync itself.
+
+**On a CoreWindow swapchain there is no tear-out.** `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` plus
+`DXGI_PRESENT_ALLOW_TEARING` is a desktop exclusive-fullscreen feature. On a UWP CoreWindow the
+compositor owns the presentation surface; asking for tearing makes the display driver renegotiate
+the swapchain underneath DirectDisplay, `SraKmd_arden` faults, and the device resets. The cost is
+the whole session — D3D12 never recovers from a removed device.
+
+**The rule.** VSync on console is `SyncInterval` and nothing else:
+
+| Do | Don't |
+|---|---|
+| `Present(syncInterval, 0)` with `syncInterval` 1 (on) or 0 (off) | `DXGI_PRESENT_ALLOW_TEARING` in `PresentFlags` |
+| Create the swapchain with `flags = 0` on UWP | `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` in the swapchain desc |
+| Switch `SyncInterval` on the *existing* flip-model swapchain | Recreate the swapchain to change VSync |
+
+`DXGI_SWAP_EFFECT_FLIP_DISCARD` already lets a 3-buffer chain run tearing-free at `SyncInterval=0`.
+
+### The second bug underneath the first
+
+Making `Renderer::SetVsync` early-return on UWP stops the crash but makes the toggle a silent
+no-op, because every presenter reads `desc_.vsync` at `Present` time and `desc_.vsync` is only ever
+assigned inside `Create()`. The setting would appear to save and then do nothing.
+
+The fix is a chain, not a branch — `Renderer::SetVsync` → `Device::SetVsync` → `SwapchainOwner::SetVsync`
+→ the presenter writing `desc_.vsync`. Both `Device::SetVsync` and `SwapchainOwner::SetVsync` are
+non-pure defaults that do nothing, so presenters which genuinely cannot retune (the DLSS-G and FSR-FG
+wrappers) keep compiling untouched.
+
+### Recreates must be fully idle first
+
+Any real swapchain rebuild — a resize, an HDR-mode switch — has to release every back-buffer
+reference before `ResizeBuffers`, or DXGI returns `DXGI_ERROR_INVALID_CALL` and the app presents
+into a dead chain:
+
+1. `WaitIdle(1800)` — blocks until the present queue's idle fence is signalled.
+2. Drop the RTV handles and `buffers_.clear()`, so no `ID3D12Resource` ref survives.
+3. `ResizeBuffers` with the new size; only fall back to a full recreate if it fails.
+
+A VSync toggle is never allowed to take this path.
+
+### Safe Mode has to un-latch itself
+
+Safe Mode was entered by leaving a guard marker on disk and checking for it at boot. On a console,
+almost no session exits through our own shutdown path — the player quits from the guide, or the
+system suspends and terminates the app — so the marker survived every healthy session and one past
+crash latched Safe Mode forever.
+
+The marker now records `started-utc-ms=<epoch ms>`, and a boot that finds it subtracts to learn how
+long the previous session ran. Past 30 s the session is *proven* healthy, so Safe Mode clears and the
+marker is rewritten for the new run. Under 30 s, or a marker with no timestamp (the old format),
+still counts as a crash. Failing toward Safe Mode is the safe direction.
+
+### Tearing is a trapdoor under *every* presenter, not just the default one
+
+Only `dxgi_presenter.cpp` had the console guard, so it was the only one that could not reset the
+device. The other three — `sl_dlssg_presenter.cpp`, `xefg_presenter.cpp`, and `d3d12_fsr_fg.cpp` —
+each build their swapchain flags from `device_.TearingSupported()`, which returns whatever
+`IDXGIFactory5::CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING)` said. On a CoreWindow that
+answer is not a licence to tear. Any of those paths could have re-created the same device reset the
+moment a 3D frame-generation mode was enabled.
+
+Patching three call sites invites a fourth. `Device::TearingSupported()` now returns **false** under
+`PT_XBOX_UWP` regardless of the factory, so every presenter that trusts it — present and future —
+gets a safe answer, and `Present` still runs at `SyncInterval 0` when VSync is off.
+
+**Audit the invariant, not the token.** A plain grep for `ALLOW_TEARING` is useless here: the desktop
+presenters legitimately name it. The pre-flight gate therefore checks *provenance* — a tearing flag
+may only be derived from `TearingSupported()`, from a `flags_` member that `Create()` vetted, or from
+the `tear` predicate built from it. A hardcoded `sc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` or
+`Present(0, DXGI_PRESENT_ALLOW_TEARING)` still fails the audit, which is the case that matters.
+
+## 26. A dashboard tile that is a stretched photo (and a splash that is a box)
+
+The dashboard renders each asset at the console's DPI scale, so a 1x-only asset set is blurry on a
+4K TV and a 16:9 photo squashed into a 1:1 tile is worse. Both were shipped here before this task.
+
+**Every tile needs a `scale-200` twin.** Windows resolves `Assets\Wide310x150Logo.png` to
+`Wide310x150Logo.scale-200.png` at 200% automatically — no manifest change, the file just has to
+exist beside the base one. Stage the whole `Assets/` directory (`copy_directory`), never a named list
+of files, or the variants never reach the package.
+
+| Asset | Base | `scale-200` |
+|---|---|---|
+| `Square44x44Logo` | 44×44 | 88×88 |
+| `Square150x150Logo` | 150×150 | 300×300 |
+| `Wide310x150Logo` | 310×150 | 620×300 |
+| `Square310x310Logo` (LargeTile) | 310×310 | 620×620 |
+| `StoreLogo` | 50×50 | 100×100 |
+| `SplashScreen` | 620×300 | 1240×600 |
+
+Never `resize()` art across aspect ratios — center-crop (`cover`) and resample with Lanczos.
+
+**The splash is not a background image.** Windows *centers* `SplashScreen.png` over
+`<uap:SplashScreen BackgroundColor="..."/>`; it does not stretch it. A full-bleed photo therefore
+appears as a floating rectangle inside a field of `BackgroundColor`. Ship a **transparent** PNG
+holding only the wordmark and a glow that reaches alpha 0 before the edge, and let
+`BackgroundColor` be the background.
+
+### Zero-flash requires three colours to match
+
+Dashboard → splash → first frame only reads as one screen if nothing changes colour in between:
+
+1. `BackgroundColor` in the manifest,
+2. `ui::ThemeTokens::background` (which Frame 0 clears to),
+3. the splash art's own glow, which must fade *into* that colour.
+
+Frame 0 originally cleared to pure black while the theme background is `#0E0D0C`, so the handoff
+dipped darker than the splash. `SetBootstrapClear(true)` now runs before Frame 0. Changing any one of
+these three without the others puts the seam straight back.
+
+**Measure the transparency; don't eyeball it.** A blurred alpha "guard" left border alpha at 5/255,
+which is a faint but real edge on a dark TV. Assert `max(border_alpha) == 0` on the saved PNG.
+
+Art is generated by `tools/ci/make_uwp_assets.py` (deterministic seed, so a re-run is
+byte-identical). Two composition lessons that cost real iterations: a stroked text outline leaves a
+pale box behind the glyphs at tile scale, and "distressing" with random horizontal slashes reads as
+corrupted-scanline glitch art rather than wear.

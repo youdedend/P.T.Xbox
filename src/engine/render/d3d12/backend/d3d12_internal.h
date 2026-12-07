@@ -341,6 +341,7 @@ public:
     void SetFrameGenOwner(FrameGenOwner owner) override { wanted_owner_ = owner; }
     FrameGenOwner ActiveFrameGenOwner() const override { return active_owner_; }
     void SetGenerating(bool on) override;
+    void SetVsync(bool vsync) override;
     void* NativeDevice() const override { return bridge_.Get(); }
     void* NativeQueue() const override { return bridge_.Queue(); }
     bool WrapRenderTarget(void* resource, Format format, Extent2D extent, ImageResource& out) override;

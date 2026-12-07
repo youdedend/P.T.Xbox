@@ -147,5 +147,116 @@ class AuditUwpImportsTest(unittest.TestCase):
             self.assertTrue(any("runFullTrust" in error for error in errors), msg=str(errors))
 
 
+class PreflightTearingAndAssetGateTest(unittest.TestCase):
+    """Regression cover for the two gates added by the VSync / dashboard-asset work.
+
+    Both checks are the kind that pass silently when they are broken, so each one is verified
+    against a deliberately bad input as well as against the real tree.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "xbox_preflight_audit", REPO_ROOT / "scripts" / "xbox_preflight_audit.py")
+        assert spec and spec.loader
+        cls.mod = importlib.util.module_from_spec(spec)
+        sys.modules["xbox_preflight_audit"] = cls.mod
+        spec.loader.exec_module(cls.mod)
+
+    def test_tearing_flags_are_rejected_in_both_spellings(self) -> None:
+        mod = self.mod
+        for snippet in (
+            "auto flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;",
+            "Present(0, DXGI_PRESENT_ALLOW_TEARING);",
+        ):
+            with tempfile.TemporaryDirectory() as temp:
+                root = pathlib.Path(temp)
+                (root / "tear.cpp").write_text(snippet, encoding="utf-8")
+                errors = mod.audit_sources(root)
+                self.assertTrue(
+                    any("Rule 5" in e for e in errors),
+                    msg=f"{snippet!r} was not rejected: {errors}",
+                )
+
+    def test_tearing_flag_derived_from_tearing_supported_is_allowed(self) -> None:
+        # The desktop presenters all build their flags from Device::TearingSupported(). Flagging
+        # that shape would make the gate unusable, and the console safety already lives inside
+        # TearingSupported(), which returns false under PT_XBOX_UWP.
+        mod = self.mod
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / "ok.cpp").write_text(
+                "const UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(mod.audit_sources(root), [])
+
+    def test_tearing_supported_is_hard_false_on_uwp(self) -> None:
+        # The whole gate rests on this one function: every presenter trusts it.
+        header = (REPO_ROOT / "src" / "engine" / "render" / "d3d12" / "present" / "d3d12_device.h").read_text(
+            encoding="utf-8")
+        # Anchor on the accessor itself: the header has other earlier #ifdef blocks, so splitting
+        # on the first one lands on unrelated code.
+        idx = header.index("TearingSupported()")
+        window = header[max(0, idx - 400) : idx + 400]
+        self.assertIn("#ifdef PT_XBOX_UWP", window, msg="TearingSupported is not UWP-gated")
+        self.assertIn("bool TearingSupported() const { return false; }", window)
+
+    def test_tearing_pattern_ignores_comments(self) -> None:
+        # The rule exists in prose throughout docs and in the audit's own rule text; a comment or
+        # a string in a source file must not trip the gate, or the gate becomes unmaintainable.
+        mod = self.mod
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / "ok.cpp").write_text(
+                "// never use DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING on a CoreWindow\n"
+                "/* DXGI_PRESENT_ALLOW_TEARING is desktop-only */\n"
+                "int x = 0;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(mod.audit_sources(root), [])
+
+    def test_repo_splash_background_matches_theme(self) -> None:
+        mod = self.mod
+        manifest = REPO_ROOT / "uwp" / "Package.appxmanifest"
+        self.assertEqual(mod.audit_manifest(manifest), [], msg=str(mod.audit_manifest(manifest)))
+
+    def test_splash_background_mismatch_is_rejected(self) -> None:
+        mod = self.mod
+        with tempfile.TemporaryDirectory() as temp:
+            stage = pathlib.Path(temp)
+            manifest_text = (REPO_ROOT / "uwp" / "Package.appxmanifest").read_text(encoding="utf-8")
+            bad = manifest_text.replace(mod.THEME_BG_HEX, "#0a0a0c")
+            self.assertNotEqual(bad, manifest_text)
+            (stage / "Package.appxmanifest").write_text(bad, encoding="utf-8")
+            errors = mod.audit_manifest(stage / "Package.appxmanifest")
+            self.assertTrue(any("Zero-Flash" in e for e in errors), msg=str(errors))
+
+    def test_missing_scale_200_twin_is_rejected(self) -> None:
+        mod = self.mod
+        import shutil
+
+        with tempfile.TemporaryDirectory() as temp:
+            stage = pathlib.Path(temp)
+            shutil.copytree(REPO_ROOT / "uwp" / "Assets", stage / "Assets")
+            shutil.copy(REPO_ROOT / "uwp" / "Package.appxmanifest", stage / "Package.appxmanifest")
+            (stage / "Assets" / "StoreLogo.scale-200.png").unlink()
+            errors = mod.audit_manifest(stage / "Package.appxmanifest")
+            self.assertTrue(
+                any("StoreLogo.scale-200.png" in e and "Missing" in e for e in errors),
+                msg=str(errors),
+            )
+
+    def test_committed_tiles_are_the_exact_expected_pixel_sizes(self) -> None:
+        mod = self.mod
+        assets = REPO_ROOT / "uwp" / "Assets"
+        for logical, base_size, scaled_size in mod.REQUIRED_TILE_ASSETS:
+            stem = mod.TILE_FILENAME_OVERRIDES.get(logical, logical)
+            for suffix, want in (("", base_size), (".scale-200", scaled_size)):
+                path = assets / f"{stem}{suffix}.png"
+                self.assertTrue(path.exists(), msg=f"missing {path.name}")
+                self.assertEqual(mod._png_size(path), want, msg=f"{path.name} has the wrong size")
+
+
 if __name__ == "__main__":
     unittest.main()

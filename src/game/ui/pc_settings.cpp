@@ -15,6 +15,17 @@ struct Entry {
 
 };
 
+#ifdef PT_XBOX_UWP
+// The console has no PC to configure: the page is the console's own settings, and the Xbox guide
+// is where system-level things live. The row text stays identical so the rest of the menu, the
+// input script and every test keep working off the same keys.
+constexpr std::string_view kSettingsPageTitle = "XBOX SETTINGS";
+constexpr std::string_view kSettingsEntryTitle = "Xbox Settings";
+#else
+constexpr std::string_view kSettingsPageTitle = "PC SETTINGS";
+constexpr std::string_view kSettingsEntryTitle = "PC Settings";
+#endif
+
 constexpr Entry kTexts[] = {
     {"pc_microphone_trigger_assign", {"Assign {input} for the microphone trigger"}},
     {"pc_note_microphone_trigger", {"Optional input alternative to the microphone. Keyboard and both controller triggers activate it only while the game is listening."}},
@@ -649,8 +660,8 @@ constexpr Entry kTexts[] = {
     {"pc_note_photo_flashlight", {"Turns the flashlight's light off while the photo mode runs."}},
     {"pc_extras_stop", {"Stop"}},
     {"pc_note_loop_generating", {"Generating previews... Your save is kept. Saving resumes at the next checkpoint: leaving the basement, or reaching the final loop."}},
-    {"pc_title", {"PC SETTINGS"}},
-    {"pc_entry", {"PC Settings"}},
+    {"pc_title", {kSettingsPageTitle}},
+    {"pc_entry", {kSettingsEntryTitle}},
     {"pc_back", {"Back"}},
     {"pc_quit", {"Quit"}},
     {"pc_nav_columns", {"{columns}: switch column"}},

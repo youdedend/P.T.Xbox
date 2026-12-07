@@ -75,6 +75,9 @@ public:
     virtual void SetFrameGenOwner(FrameGenOwner owner) = 0;
     virtual FrameGenOwner ActiveFrameGenOwner() const = 0;
     virtual void SetGenerating(bool on) = 0;
+    // Change VSync on the live swapchain (console path). Default no-op: implementations that do
+    // not override it simply pick the new value up on their next CreateSwapchain.
+    virtual void SetVsync(bool vsync) { (void)vsync; }
     virtual void SetFrameGenInputs(const FrameGenInputs& inputs) = 0;
     virtual void* NativeDevice() const = 0;
     virtual void* NativeQueue() const = 0;

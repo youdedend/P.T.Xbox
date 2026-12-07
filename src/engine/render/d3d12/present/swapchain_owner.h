@@ -74,6 +74,10 @@ public:
     virtual D3D12_RESOURCE_STATES InputState() const = 0;
     virtual void SetGenerating(bool on) = 0;
     virtual void LogStats(const char* why) = 0;
+    // Change VSync on the live swapchain without recreating it. Only the plain DXGI presenter
+    // needs it (the console path); the frame-generation presenters keep their default no-op and
+    // still get a fresh desc on the next Create().
+    virtual void SetVsync(bool vsync) { (void)vsync; }
 };
 
 }

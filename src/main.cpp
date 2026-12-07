@@ -3258,6 +3258,16 @@ public:
         const pt::AppSettings& s = app_.settings;
         pt::game::PcSettingSection display{"pc_section_display", 0, {}};
         const int mode = WindowMode(app_);
+#ifdef PT_XBOX_UWP
+        // A console app has exactly one output: the TV, full screen, at the HDMI mode the system
+        // negotiated. Window/borderless, resolution and monitor pickers are not just useless here,
+        // they invite the player to change something the platform owns. V-Sync, HDR and the
+        // upscaler below stay, because those are genuinely console-relevant.
+        constexpr bool kDesktopDisplayRows = false;
+#else
+        constexpr bool kDesktopDisplayRows = true;
+#endif
+        if (kDesktopDisplayRows) {
         display.rows.push_back(Row(kDisplayMode, "pc_display_mode", {"pc_window", "pc_borderless", "pc_fullscreen"}, mode, "pc_note_display_mode"));
         const char* resolution_note = mode == 0 ? "pc_note_resolution" : "pc_note_resolution_fullscreen";
         pt::game::PcSettingRow resolution = Row(kResolution, "pc_resolution", {}, 0, resolution_note);
@@ -3301,6 +3311,8 @@ public:
             refresh.wrap = false;
             display.rows.push_back(std::move(refresh));
         }
+        }  // kDesktopDisplayRows: window mode, resolution, refresh rate
+        // V-Sync and the frame cap stay on every platform, including the console.
         const bool dlssg_vsync = pt::streamline::Active() && pt::streamline::FrameGenNeedsVsyncOff() &&
                                  app_.scene.upscale.frame_generation == pt::FrameGenKind::Dlss;
         const bool metalfx_vsync = app_.scene.upscale.frame_generation == pt::FrameGenKind::Metalfx;
@@ -8117,6 +8129,7 @@ int RunGame(App& app, pt::Vfs& vfs) {
         pc_settings.CollectGyroCalibration();
         if (app.window) {
             static bool cursor_hidden = false;
+#ifndef PT_XBOX_UWP
             static glm::vec2 cursor_last(-1.0f);
             glm::vec2 cursor;
             SDL_GetMouseState(&cursor.x, &cursor.y);
@@ -8126,10 +8139,19 @@ int RunGame(App& app, pt::Vfs& vfs) {
                                   (polled.left_stick_from_pad && glm::length(polled.left_stick) > 0.5f) ||
                                   (polled.from_gamepad && glm::length(polled.right_stick) > 0.5f);
             const bool pointer_menu = menu_open && !show_settings && !show_debug && !mouse_captured;
+#endif
+#ifdef PT_XBOX_UWP
+            // A console has no pointer at all: the cursor must never be shown, not on pause, not on
+            // unpause, not after a menu closes. Without this the "!pointer_menu -> show" line below
+            // flashed a mouse arrow over gameplay every time the player left the pause menu
+            // (pt.log: "input: menu cursor shown" right after the menu closed).
+            const bool hide = true;
+#else
             bool hide = cursor_hidden;
             if (pad_used) hide = true;
             if (mouse_moved || polled.click || polled.right_click || (polled.any_button && !polled.from_gamepad)) hide = false;
             if (!pointer_menu) hide = false;
+#endif
             if (ImGui::GetCurrentContext()) {
                 ImGuiIO& io = ImGui::GetIO();
                 if (cursor_hidden || hide) io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
@@ -9866,6 +9888,12 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     pt::uwp::BootLog("app.renderer.Init success");
 
     // Present Frame 0 immediately to satisfy Xbox Series X|S PLM activation watchdog.
+    //
+    // Clear it to the theme background, not to pure black. The Xbox splash screen sits on
+    // SplashScreen BackgroundColor (the same theme hex), so a black Frame 0 makes the handoff
+    // flash *darker* than the splash -- visible as a dip on a TV. Matching the colours is what
+    // makes Dashboard -> Splash -> Frame 0 read as one continuous screen.
+    app.renderer.SetBootstrapClear(true);
     pt::uwp::BootLog("Frame 0 Present enter");
     if (app.renderer.BeginFrame(true)) {
         app.renderer.EndFrame(false);
@@ -9878,11 +9906,52 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     // Phase 2: Initialize LocalState logging, LAN TCP log streaming, settings, and input/audio devices.
     const std::filesystem::path user_dir = UserDataDir();
     pt::uwp::CreateDirectoriesFromApp(user_dir);
-    const std::filesystem::path boot_guard_path = user_dir / "boot_guard.flag";
-    const bool safe_mode = pt::uwp::FileExistsFromApp(boot_guard_path);
+    std::filesystem::path boot_guard_path = user_dir / "boot_guard.flag";
+    bool safe_mode = pt::uwp::FileExistsFromApp(boot_guard_path);
+#ifdef PT_XBOX_UWP
+    // A console session rarely ends through our own shutdown path: the player quits from the
+    // Xbox guide, or the system suspends and later terminates the app. The guard marker written
+    // below therefore outlives almost every healthy session, and Safe Mode would stay latched
+    // after a single past crash.
+    //
+    // The marker now records the clock at startup, and a boot that finds it also learns how long
+    // the previous session ran. Anything past the healthy-session threshold counts as proof the
+    // build is not crash-looping, so Safe Mode is cleared and the marker rewritten for this run.
+    // A marker with no timestamp (the old format) is treated as a crash, which is safe.
+    static constexpr double kHealthySessionSeconds = 30.0;
+    double previous_session_ms = -1.0;
+    if (safe_mode) {
+        if (std::FILE* previous = pt::uwp::OpenFileFromApp(boot_guard_path, "rb")) {
+            char contents[64] = {};
+            const size_t read = std::fread(contents, 1, sizeof(contents) - 1, previous);
+            std::fclose(previous);
+            contents[read] = 0;
+            if (const char* at = std::strstr(contents, "started-utc-ms="); at != nullptr) {
+                previous_session_ms = static_cast<double>(std::atoll(at + 15));
+            }
+        }
+        if (previous_session_ms > 0) {
+            int64_t previous_start = static_cast<int64_t>(previous_session_ms);
+            previous_session_ms = static_cast<double>(pt::uwp::NowUtcMillis() - previous_start);
+        }
+        if (previous_session_ms >= kHealthySessionSeconds * 1000.0) {
+            pt::uwp::BootLog(std::format("Safe Mode cleared: the previous session ran {:.0f} s (healthy)",
+                                         previous_session_ms / 1000.0)
+                                 .c_str());
+            pt::uwp::DeleteFileFromApp(boot_guard_path);
+            safe_mode = false;
+        } else if (previous_session_ms >= 0) {
+            pt::uwp::BootLog(std::format("Safe Mode kept: the previous session ran only {:.0f} s",
+                                         previous_session_ms / 1000.0)
+                                 .c_str());
+        }
+    }
     if (std::FILE* marker = pt::uwp::OpenFileFromApp(boot_guard_path, "wb")) {
-        static constexpr char kRunning[] = "startup-in-progress\n";
-        std::fwrite(kRunning, 1, sizeof(kRunning) - 1, marker);
+        char marker_text[96] = {};
+        const int marker_len = std::snprintf(marker_text, sizeof(marker_text),
+                                             "startup-in-progress started-utc-ms=%lld\n",
+                                             static_cast<long long>(pt::uwp::NowUtcMillis()));
+        std::fwrite(marker_text, 1, static_cast<size_t>(marker_len > 0 ? marker_len : 0), marker);
         std::fflush(marker);
         std::fclose(marker);
     } else {

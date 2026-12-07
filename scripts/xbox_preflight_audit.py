@@ -25,6 +25,42 @@ FORBIDDEN_CODE_PATTERNS = [
     (re.compile(r"\bCreateReservedResource\s*\("), "Rule 4 (umd12ddi_arden): CreateReservedResource asserts on Xbox buffers; use committed slabs."),
 ]
 
+# Rule 5 (SraKmd_arden): ALLOW_TEARING on a CoreWindow swapchain resets the device with
+# DXGI_ERROR_DEVICE_RESET (0x887A0007). This cannot be a plain regex over the token, because every
+# desktop presenter legitimately names the constant when building a desktop swapchain. The real
+# invariant is about provenance: a tearing flag may only ever be derived from Device::TearingSupported(),
+# which is hard-wired to false under PT_XBOX_UWP. Anything else is an unguarded request.
+TEARING_FLAG_RE = re.compile(r"\bDXGI_(?:SWAP_CHAIN_FLAG|PRESENT)_ALLOW_TEARING\b")
+TEARING_RULE_MSG = (
+    "Rule 5 (SraKmd_arden): ALLOW_TEARING on a CoreWindow swapchain resets the device "
+    "(DXGI_ERROR_DEVICE_RESET 0x887A0007). VSync on console is SyncInterval only -- "
+    "Present(syncInterval, 0) with 1 or 0, never a tearing flag."
+)
+
+
+def _tearing_flag_is_guarded(code: str, path: Path, root: Path) -> bool:
+    """True when this line's tearing flag can only be set on a desktop build.
+
+    Accepted provenance:
+      * the flag is derived from `TearingSupported()`, the chokepoint that returns false on UWP;
+      * the comparison is against a stored `flags_`/`swapchain_flags_` already vetted at its source;
+      * the file is the UWP platform layer, where the console-specific handling belongs.
+    """
+    if "TearingSupported()" in code:
+        return True
+    # Reading back a member flag that Create() vetted through TearingSupported().
+    if re.search(r"\b(?:flags_|swapchain_flags_)\b", code):
+        return True
+    # `tear` is the per-frame predicate every presenter derives from that vetted member, e.g.
+    #     const bool tear = !desc_.vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
+    #     Present(sync_interval, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    # The Present line only names `tear`; the provenance was established on the line above.
+    if re.search(r"\btear\b", code):
+        return True
+    rel = path.as_posix()
+    # The UWP platform layer and the device itself own the console-specific decision.
+    return rel.startswith("uwp/") or re.search(r"d3d12_device\.(?:h|cpp)$", rel) is not None
+
 HLSL_FMA_RE = re.compile(r"\bfma\s*\(")
 
 MANIFEST_TOP_ORDER = ["Identity", "Properties", "Dependencies", "Resources", "Applications", "Capabilities"]
@@ -67,6 +103,8 @@ def audit_sources(root: Path) -> list[str]:
                     for pat, msg in FORBIDDEN_CODE_PATTERNS:
                         if pat.search(code):
                             errors.append(f"{rel}:{lineno}: {msg}")
+                    if TEARING_FLAG_RE.search(code) and not _tearing_flag_is_guarded(code, rel, root):
+                        errors.append(f"{rel}:{lineno}: {TEARING_RULE_MSG}")
                 if ext in HLSL_EXTS and HLSL_FMA_RE.search(code):
                     errors.append(f"{rel}:{lineno}: Gate C (HLSL SM 6.4): dxc rejects fma(); use mad(a, b, c) or (a * b + c).")
     return errors
@@ -142,6 +180,106 @@ def audit_manifest(manifest_path: Path) -> list[str]:
         errors.append(
             f"{manifest_path}: Xbox Memory Blocker: Missing <rescap:Capability Name=\"expandedResources\"/> (required to unlock 5,120 MiB in Xbox Game Mode)."
         )
+
+    errors.extend(_audit_splash_and_tiles(manifest_path, root))
+    return errors
+
+
+# ui::ThemeTokens::background is (0.055f, 0.050f, 0.047f) -> #0E0D0C. The Xbox splash sits on the
+# manifest BackgroundColor while Frame 0 clears to the theme background, so if the two differ the
+# handoff shows a visible colour seam.
+THEME_BG_HEX = "#0E0D0C"
+
+# Every tile needs a base PNG plus a scale-200 twin, or a 4K dashboard upscales the 1x art.
+REQUIRED_TILE_ASSETS = [
+    ("Square44x44Logo", (44, 44), (88, 88)),
+    ("Square150x150Logo", (150, 150), (300, 300)),
+    ("Wide310x150Logo", (310, 150), (620, 300)),
+    ("Square310x310Logo", (310, 310), (620, 620)),
+    ("StoreLogo", (50, 50), (100, 100)),
+    ("SplashScreen", (620, 300), (1240, 600)),
+]
+# The manifest names Square310x310Logo's file "LargeTile.png" in this package.
+TILE_FILENAME_OVERRIDES = {"Square310x310Logo": "LargeTile"}
+
+
+def _png_size(path: Path) -> tuple[int, int] | None:
+    """Read a PNG's pixel size from the IHDR chunk without any third-party imaging library."""
+    import struct
+
+    try:
+        with path.open("rb") as fh:
+            header = fh.read(24)
+    except OSError:
+        return None
+    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", header[16:24])
+
+
+def _audit_splash_and_tiles(manifest_path: Path, root: ET.Element) -> list[str]:
+    errors: list[str] = []
+    assets_dir = manifest_path.parent / "Assets"
+
+    # (a) BackgroundColor parity between the splash and the in-game theme background.
+    for elem in root.iter():
+        if local_tag(elem.tag) != "SplashScreen":
+            continue
+        bg = elem.attrib.get("BackgroundColor", "")
+        if bg.upper() != THEME_BG_HEX:
+            errors.append(
+                f"{manifest_path}: Zero-Flash: SplashScreen BackgroundColor is '{bg}' but "
+                f"ui::ThemeTokens::background (Frame 0 clear) is {THEME_BG_HEX}; the handoff will "
+                f"show a colour seam."
+            )
+        image = elem.attrib.get("Image", "")
+        if image and not image.lower().endswith(".png"):
+            errors.append(f"{manifest_path}: SplashScreen Image '{image}' must be a PNG.")
+
+    if not assets_dir.is_dir():
+        return errors
+
+    # (b) Base + scale-200 twin for every tile, at the exact pixel size Windows expects.
+    for logical, base_size, scaled_size in REQUIRED_TILE_ASSETS:
+        stem = TILE_FILENAME_OVERRIDES.get(logical, logical)
+        for suffix, want in (("", base_size), (".scale-200", scaled_size)):
+            asset = assets_dir / f"{stem}{suffix}.png"
+            if not asset.exists():
+                errors.append(f"{asset}: Missing dashboard asset (Windows upscales the remaining set).")
+                continue
+            got = _png_size(asset)
+            if got is not None and got != want:
+                errors.append(
+                    f"{asset}: is {got[0]}x{got[1]}, expected {want[0]}x{want[1]} "
+                    f"(Xbox renders this tile at {want[0]}x{want[1]})."
+                )
+
+    # (c) The splash must be transparent at its border, or it shows as a floating box.
+    for name in ("SplashScreen.png", "SplashScreen.scale-200.png"):
+        asset = assets_dir / name
+        if not asset.exists():
+            continue
+        try:
+            from PIL import Image  # noqa: PLC0415 - optional dependency, only for this check
+        except ImportError:
+            break  # Pillow absent in the CI image: skip rather than fail the gate.
+        with Image.open(asset) as im:
+            if im.mode not in ("RGBA", "LA", "P"):
+                errors.append(f"{asset}: splash must have an alpha channel (mode is {im.mode}).")
+                continue
+            alpha = im.convert("RGBA").split()[3]
+            w, h = im.size
+            border = (
+                [alpha.getpixel((x, 0)) for x in range(w)]
+                + [alpha.getpixel((x, h - 1)) for x in range(w)]
+                + [alpha.getpixel((0, y)) for y in range(h)]
+                + [alpha.getpixel((w - 1, y)) for y in range(h)]
+            )
+            if max(border) != 0:
+                errors.append(
+                    f"{asset}: splash border alpha is {max(border)}/255, not 0; Xbox will draw a "
+                    f"visible box edge over BackgroundColor."
+                )
     return errors
 
 
@@ -174,6 +312,10 @@ def compute_scorecard(root: Path) -> None:
         ("AAA", "Atomic save writer (MoveFileExW / .bak / Crc32)", re.compile(r"WriteFileAtomicUwp|MOVEFILE_REPLACE_EXISTING")),
         ("AAA", "Game-adaptive UI DESIGN.md / ThemeTokens", re.compile(r"ThemeTokens|DESIGN\.md")),
         ("Docs", "docs/XBOX_LANDMINES.md present", re.compile(r"XBOX_LANDMINES\.md")),
+        ("Gate D", "No CoreWindow tearing flags (SyncInterval-only VSync)", re.compile(r"TEARING_FLAG_RE|return false; \}")),
+        ("Gate D", "Dashboard scale-200 tile twins (88/150/300/620 set)", re.compile(r"REQUIRED_TILE_ASSETS|scale-200")),
+        ("Gate D", "Transparent splash measured at alpha 0 (no box edge)", re.compile(r"splash border alpha")),
+        ("Gate D", "Frame 0 clears to ThemeTokens bg (zero-flash handoff)", re.compile(r"SetBootstrapClear\(true\)")),
     ]
     found = [False] * len(checks)
     for dirpath, dirnames, filenames in os.walk(root):

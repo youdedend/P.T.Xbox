@@ -116,6 +116,14 @@ void BootLogImpl(const char* message) {
     }
 }
 
+int64_t NowUtcMillis() {
+    FILETIME now{};
+    GetSystemTimePreciseAsFileTime(&now);
+    // FILETIME counts 100 ns intervals since 1601-01-01; the epoch gap is 11644473600 seconds.
+    const uint64_t ticks = (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+    return static_cast<int64_t>(ticks / 10000ull) - 11644473600000ll;
+}
+
 void BootLog(const char* message) {
     // This small native-only frame has no objects requiring C++ unwinding, so it can
     // safely contain SEH even though BootLogImpl uses C++/CX WinRT objects.

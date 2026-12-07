@@ -23,6 +23,12 @@ void DeviceImpl::SetGenerating(bool on) {
     generating_ = on;
 }
 
+void DeviceImpl::SetVsync(bool vsync) {
+    // Push the new SyncInterval straight into the live swapchain: on the console this must never
+    // become a recreate (that is what produced DXGI_ERROR_DEVICE_RESET).
+    active_->SetVsync(vsync);
+}
+
 bool DeviceImpl::CreateOwnerSwapchain(const pt::d3d12::SwapchainDesc&, std::string& error) {
     error = "frame generation is unavailable on Xbox UWP";
     return false;
@@ -57,6 +63,10 @@ void DeviceImpl::SetGenerating(bool on) {
     if (active_ != &presenter_) {
         active_->SetGenerating(on);
     }
+}
+
+void DeviceImpl::SetVsync(bool vsync) {
+    active_->SetVsync(vsync);
 }
 
 bool DeviceImpl::CreateOwnerSwapchain(const pt::d3d12::SwapchainDesc& desc, std::string& error) {

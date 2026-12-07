@@ -26,6 +26,7 @@ public:
     ID3D12Fence* ConsumedFence() const override { return fence_.Get(); }
     D3D12_RESOURCE_STATES InputState() const override { return D3D12_RESOURCE_STATE_COMMON; }
     void SetGenerating(bool) override {}
+    void SetVsync(bool vsync) override { desc_.vsync = vsync; }
     void LogStats(const char* why) override;
 
     ID3D12Resource* BackBuffer(uint32_t index) const { return index < buffers_.size() ? buffers_[index].Get() : nullptr; }
