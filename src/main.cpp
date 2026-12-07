@@ -9771,6 +9771,19 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
 
     // Phase 1 (<225 ms PLM watchdog budget): bring up SDL3 CoreWindow, D3D12 swapchain, and Frame 0 Present
     // BEFORE any LocalState / VFS / fPKG / TCP network I/O.
+#ifdef PT_XBOX_UWP
+    // Xbox pads are only enumerated when SDL's Windows.Gaming.Input driver is asked for: it is
+    // opt-in, and WGI_JoystickInit() returns early (successfully, and silently) when this hint is
+    // false. That is why the console reported "controllers 0.000 s (0 gamepads connected)" with
+    // SDL initialising fine -- it did nothing at all. Must be set before SDL is initialised.
+    SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "1");
+    // The one pad on a dev-mode console is the built-in Xbox controller; never spend boot time
+    // probing DirectInput or XInput paths that do not exist in AppContainer.
+    SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
+    SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
+    pt::uwp::BootLog("SDL hints: WGI joystick enabled (DirectInput/XInput/RawInput off)");
+#endif
     pt::uwp::BootLog("SDL_Init(SDL_INIT_VIDEO) enter");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         pt::uwp::BootLog(SDL_GetError());

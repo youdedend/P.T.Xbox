@@ -14,6 +14,9 @@
 
 #include "engine/core/log.h"
 #include "engine/platform/controller_feedback.h"
+#ifdef PT_XBOX_UWP
+#include "uwp_platform.h"
+#endif
 
 namespace pt {
 
@@ -673,6 +676,16 @@ void InputDevice::Init() {
         Open(ids[i]);
     }
     SDL_free(ids);
+#ifdef PT_XBOX_UWP
+    // A dev-mode console is played from a couch with an Xbox pad, and WGI pads only show up a
+    // moment after boot. Never label the buttons with PC keys there: show Xbox glyphs from the
+    // first frame, and the real pad (when it enumerates) refines them below.
+    if (pads_.empty()) {
+        LogInfo("input: no gamepad yet; showing Xbox prompts until one enumerates");
+        UsePrompts(PromptStyle{PromptDevice::Xbox, {'A', 'B', 'X', 'Y'}}, 0);
+        return;
+    }
+#endif
     if (pads_.empty()) {
         LogInfo("input: no gamepad connected");
     } else {
@@ -778,6 +791,20 @@ void InputDevice::Open(uint32_t id) {
     }
     pads_.push_back(std::move(pad));
     LogInfo("input: gamepad opened: {} ({} connected)", DescribeGamepad(Describe(handle)), pads_.size());
+#ifdef PT_XBOX_UWP
+    // Announce the pad in both logs the moment it enumerates: a WGI pad can appear a moment after
+    // boot, so "0 gamepads" at startup does not mean the controller is broken -- this line is what
+    // distinguishes the two.
+    {
+        const std::string text = std::format("input: WGI gamepad connected (count={}) -- {}",
+                                             pads_.size(), DescribeGamepad(Describe(handle)));
+        LogInfo("{}", text);
+        pt::uwp::BootLog(text.c_str());
+    }
+    if (pads_.size() == 1) {
+        UsePrompts(pads_.front().style, pads_.front().id);
+    }
+#endif
 }
 
 void InputDevice::Close(uint32_t id) {

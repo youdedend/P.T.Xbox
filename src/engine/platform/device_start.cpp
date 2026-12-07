@@ -19,6 +19,9 @@
 #include "engine/platform/start_watch.h"
 #include "engine/platform/boot_timing.h"
 #include "engine/platform/sdl_diag.h"
+#ifdef PT_XBOX_UWP
+#include "uwp_platform.h"
+#endif
 
 #if defined(_WIN32) && !defined(PT_XBOX_UWP)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -113,6 +116,22 @@ bool StartGamepadsHere(std::string_view where) {
     int count = 0;
     if (ok) SDL_free(SDL_GetGamepads(&count));
     const double seconds = Since(started);
+#ifdef PT_XBOX_UWP
+    // Name the backend that actually enumerated: "0 gamepads" is meaningless on its own, because
+    // SDL reports success even when its WGI driver opted out (SDL_HINT_JOYSTICK_WGI defaults to
+    // false and WGI_JoystickInit then returns early). This line separates "hint not set" from
+    // "pad genuinely absent".
+    if (ok) {
+        int joysticks = 0;
+        SDL_free(SDL_GetJoysticks(&joysticks));
+        const char* hint = SDL_GetHint(SDL_HINT_JOYSTICK_WGI);
+        LogInfo("boot: controllers backend -- WGI hint '{}', {} gamepad(s), {} joystick(s)",
+                hint ? hint : "unset", count, joysticks);
+        const std::string crumb = std::format("input: controllers WGI hint '{}', {} gamepad(s), {} joystick(s)",
+                                              hint ? hint : "unset", count, joysticks);
+        pt::uwp::BootLog(crumb.c_str());
+    }
+#endif
     if (ok) {
         LogInfo("boot: {}", boot::PhaseText("controllers", seconds, std::format("{}{} gamepad{} connected", where, count, count == 1 ? "" : "s")));
     } else {

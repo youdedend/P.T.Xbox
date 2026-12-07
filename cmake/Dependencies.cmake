@@ -47,6 +47,10 @@ if(PT_XBOX_UWP)
   # SternXD/SDL3-uwp compiles its WinRT backend with /ZW (C++/CX), which requires /std:c++17 (MSVC D8016 forbids /std:c++20 + /ZW).
   # Disable desktop HIDAPI (which probes cfgmgr32.dll via LoadLibraryA); Xbox controllers use Windows.Gaming.Input (WGI).
   set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+  # The joystick/gamepad subsystem is what compiles SDL's WGI driver. Turning it off does not fail
+  # the build -- SDL_InitSubSystem(SDL_INIT_GAMEPAD) still "succeeds" and simply enumerates nothing,
+  # which is exactly how the console reported "0 gamepads connected" with no error anywhere.
+  set(SDL_JOYSTICK ON CACHE BOOL "" FORCE)
   FetchContent_Populate(sdl3)
   file(READ "${sdl3_SOURCE_DIR}/src/timer/windows/SDL_systimer.c" _pt_sdl_timer)
   string(REPLACE "        HMODULE module = GetModuleHandle(TEXT(\"kernel32.dll\"));\n        if (module) {"

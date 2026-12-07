@@ -328,3 +328,63 @@ Wider note: ~25 engine files still call `LoadLibraryExW` / `GetModuleHandleW` / 
 outside any `PT_XBOX_UWP` guard, so `WINAPI_FAMILY=WINAPI_FAMILY_APP` cannot be turned on for the
 whole build without first auditing all of them. Until then the import audit remains the backstop
 that catches a desktop-only reference *after* a build rather than at compile time.
+
+## 24. `controllers 0.000 s (0 gamepads connected)` with no error anywhere
+
+**Symptom (verified on Xbox Series S, build `d95cfab`):** audio and rendering were fully working,
+but the pad did nothing and every on-screen prompt showed PC keys. The log said only:
+
+```
+[0.283] info  boot: controllers 0.000 s (0 gamepads connected)
+[7.754] info  input: no gamepad connected
+```
+
+`SDLCALL SDL_InitSubSystem(SDL_INIT_GAMEPAD)` returned **success**, so the `else` branch that would
+have logged an error never ran. That silence is the tell.
+
+**Cause: SDL3's WGI joystick driver is opt-in and fails silently.**
+
+```c
+static bool WGI_JoystickInit(void)
+{
+    if (!SDL_GetHintBoolean(SDL_HINT_JOYSTICK_WGI, false)) {
+        return true;        // "succeeded" without doing anything at all
+    }
+```
+
+`SDL_HINT_JOYSTICK_WGI` defaults to **false**, so on the console SDL's WGI driver returned success
+and enumerated nothing. DirectInput (which defaults to *true* and "can take a minute even with no
+controllers") was the only other candidate and cannot enumerate in AppContainer.
+
+**Fix — set the hint before `SDL_Init`:**
+
+```c
+SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "1");
+SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
+SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "0");
+SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
+```
+
+Hints are read at init, so this has to happen before `SDL_Init(SDL_INIT_VIDEO)`, not at gamepad
+startup. Also force `SDL_JOYSTICK=ON` in the SDL CMake cache: with it off the WGI source is never
+compiled and the failure is identical.
+
+**Verify every hint name against the pinned SDL.** `SDL_HINT_JOYSTICK_XINPUT` does not exist
+(it is `SDL_HINT_XINPUT_ENABLED`), and a wrong name is silently ignored — the same class of bug
+this section is about.
+
+**Prompts** were PC keys because `InputDevice::Init` calls
+`UsePrompts(pads_.front().style, ...)` only when a pad exists, leaving the default Keyboard style.
+On UWP default to `PromptStyle{PromptDevice::Xbox, {'A','B','X','Y'}}` so the couch UI is right
+from frame one; a real pad refines it when it enumerates.
+
+**The pad itself was never the problem.** Movement (left stick), camera (right stick), LT/RT,
+R3, Menu/View and B were already mapped in `input.cpp`, and `ApplyRadialDeadZone` was already
+applied in `Stick()`. Nothing could reach that code because no pad had ever been enumerated.
+Check the plumbing before adding a second input backend: prefer the one that already feeds
+ImGui navigation (`ImGui_ImplSDL3_SetGamepadMode(AutoAll)` + `ImGuiKey_Gamepad*`) and rumble.
+
+**Log the backend, not just the count.** `boot: controllers` now prints the WGI hint value and both
+the gamepad and joystick counts, and `input: WGI gamepad connected (count=N)` goes to `pt.log` and
+`pt_boot.log` the moment a pad opens. "0 gamepads" alone cannot distinguish "hint not set" from
+"pad genuinely absent" — which is what cost this hardware trip.
