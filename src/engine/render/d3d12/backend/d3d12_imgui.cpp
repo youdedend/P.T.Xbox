@@ -7,7 +7,7 @@
 
 #include "engine/core/log.h"
 #ifdef PT_XBOX_UWP
-#include "uwp/uwp_platform.h"
+#include "uwp_platform.h"
 #endif
 
 namespace pt::gpu::d3d12 {
