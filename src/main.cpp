@@ -9850,12 +9850,9 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     // Phase 2: Initialize LocalState logging, LAN TCP log streaming, settings, and input/audio devices.
     const std::filesystem::path user_dir = UserDataDir();
     pt::uwp::CreateDirectoriesFromApp(user_dir);
-    struct XboxBootGuard {
-        std::filesystem::path marker;
-        void Complete() const { pt::uwp::DeleteFileFromApp(marker); }
-    } boot_guard{user_dir / "boot_guard.flag"};
-    const bool safe_mode = pt::uwp::FileExistsFromApp(boot_guard.marker);
-    if (std::FILE* marker = pt::uwp::OpenFileFromApp(boot_guard.marker, "wb")) {
+    const std::filesystem::path boot_guard_path = user_dir / "boot_guard.flag";
+    const bool safe_mode = pt::uwp::FileExistsFromApp(boot_guard_path);
+    if (std::FILE* marker = pt::uwp::OpenFileFromApp(boot_guard_path, "wb")) {
         static constexpr char kRunning[] = "startup-in-progress\n";
         std::fwrite(kRunning, 1, sizeof(kRunning) - 1, marker);
         std::fflush(marker);
@@ -11200,6 +11197,6 @@ int main(int argc, char** argv) {
     if (app.update_requested) StartUpdater(app, app.update_language);
     else if (!app.routes.Empty()) StartRouteQueueUpdater(app, app.update_language);
     pt::LogExit(result, "normal end");
-    boot_guard.Complete();
+    pt::uwp::DeleteFileFromApp(boot_guard_path);
     return result;
 }
