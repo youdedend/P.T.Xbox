@@ -9991,7 +9991,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     }
                 } else if (ev.type == SDL_EVENT_KEY_DOWN) {
                     if (ev.key.key == SDLK_RETURN) picker_requested = true;
-                    else if (ev.key.key == SDLK_r) manual_rescan = true;
+                    else if (ev.key.key == SDLK_R) manual_rescan = true;
                     else if (ev.key.key == SDLK_ESCAPE) quit_requested = true;
                 }
             }
