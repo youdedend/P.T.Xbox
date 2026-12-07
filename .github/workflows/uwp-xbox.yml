@@ -169,10 +169,13 @@ jobs:
           set VULKAN_SDK=
           cmake -S . -B build-uwp -G Ninja ^
             -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_CXX_FLAGS_RELEASE="/O2 /Ob2 /DNDEBUG /Z7" ^
+            -DCMAKE_C_FLAGS_RELEASE="/O2 /Ob2 /DNDEBUG /Z7" ^
             -DCMAKE_SYSTEM_NAME=WindowsStore ^
             -DCMAKE_SYSTEM_VERSION=10.0 ^
             -DPT_XBOX_UWP=ON ^
             -DPT_DOWNLOAD_VOICE_MODELS=ON ^
+            -DCMAKE_EXE_LINKER_FLAGS="/DEBUG /OPT:REF /OPT:ICF" ^
             $launcherArgs ^
             "-DPT_SPIRV_TO_HLSL_EXECUTABLE=$hostTranslator" || exit /b 2
           cmake --build build-uwp --target pt --parallel -- -k 0 || exit /b 3
@@ -264,10 +267,17 @@ jobs:
           if (Test-Path build-uwp/generated/pt_version.h) {
             Copy-Item build-uwp/generated/pt_version.h (Join-Path $symbols "pt_version.h") -Force
           }
+          $pdbCount = (Get-ChildItem $symbols -Filter *.pdb -ErrorAction SilentlyContinue | Measure-Object).Count
+          Write-Host "Collected $pdbCount PDB(s)"
+          if ($pdbCount -eq 0) {
+            # Without a PDB the SEH RVA in pt_boot.log cannot be mapped to a line, which is the
+            # entire reason this artifact exists; do not let it silently ship empty again.
+            throw "No PDB found in build-uwp: crash RVAs could not be symbolized"
+          }
 
       - name: Upload PDB symbols (crash triage only)
         uses: actions/upload-artifact@v4
         with:
           name: P.T.Xbox-UWP-x64-symbols
           path: ${{ runner.temp }}/uwp-symbols
-          if-no-files-found: warn
+          if-no-files-found: error
