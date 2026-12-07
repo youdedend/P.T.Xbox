@@ -333,6 +333,9 @@ public:
     void ImGuiNewFrame() override;
     void RenderImGui(gpu::CommandList& list, ImDrawData* data) override;
     void ShutdownImGui() override;
+    int ImGuiDeviceObjectsState() const override;
+    const char* ImGuiLastFailure() const override;
+    long ImGuiLastFailureHr() const override;
     void DestroySwapchain() override;
     bool FrameGenAvailable(FrameGenOwner owner, std::string& reason) override;
     void SetFrameGenOwner(FrameGenOwner owner) override { wanted_owner_ = owner; }

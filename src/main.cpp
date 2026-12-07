@@ -9953,6 +9953,9 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         std::thread worker = launch_worker();
         auto last_rescan = std::chrono::steady_clock::now();
         bool first_status_frame = true;
+        // Automatic retry cadence while no game files exist yet; also the "still waiting" log beat.
+        constexpr auto kRescanInterval = std::chrono::seconds(15);
+        auto next_waiting_log = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 
         while (!quit_requested) {
             pt::uwp::PumpCoreWindowEvents();
@@ -9989,18 +9992,47 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     break;
                 }
                 const auto now = std::chrono::steady_clock::now();
-                if (manual_retry || (now - last_rescan > std::chrono::seconds(3))) {
+                // An automatic rescan every 3 s re-walked every drive forever and buried the log in
+                // identical "nothing found" lines. Back off to 15 s and stop logging repeats: the
+                // status screen already shows the last result, and (A) rescans on demand.
+                const auto since_last = now - last_rescan;
+                if (manual_retry || since_last > kRescanInterval) {
+                    if (manual_retry) pt::uwp::BootLog("bootstrap: manual rescan requested (A / Enter)");
                     last_rescan = now;
                     worker = launch_worker();
                 }
+            }
+
+            // Heartbeat: proves the render/event loop is alive and says what the scan is showing,
+            // so "150 s of nothing in the log" can never again be ambiguous.
+            if (std::chrono::steady_clock::now() >= next_waiting_log) {
+                next_waiting_log = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+                pt::uwp::BootstrapProgress hb;
+                {
+                    std::lock_guard<std::mutex> lk(progress_mu);
+                    hb = progress;
+                }
+                char beat[384];
+                _snprintf_s(beat, sizeof(beat), _TRUNCATE,
+                            "bootstrap: still waiting at %.1f s - stage=\"%s\" detail=\"%s\" device_objects_state=%d",
+                            std::chrono::duration<double>(std::chrono::steady_clock::now() - boot_t0).count(),
+                            hb.stage.c_str(), hb.detail.c_str(), app.renderer.ImGuiDeviceObjectsState());
+                pt::uwp::BootLog(beat);
             }
 
             if (first_status_frame) {
                 // The first status frame renders the bootstrap window's texture path; a crash
                 // here is ImGui/D3D12, not the asset scan, so it gets its own breadcrumb.
                 pt::uwp::BootLogStep("startup: first bootstrap status frame (BeginFrame + ImGui)");
+                // A pure-black TV is ambiguous (nothing presented vs everything drawn black), so
+                // the status screen clears to a visible dark slate from here on.
+                app.renderer.SetBootstrapClear(true);
             }
             if (app.renderer.BeginFrame(true)) {
+                // renderer.ImGuiNewFrame() is what creates the D3D12 device objects (root
+                // signatures, PSOs, the texture-upload command list) lazily on first use.
+                // Without it every RenderDrawData() call no-ops: 60 FPS of black screen.
+                app.renderer.ImGuiNewFrame();
                 ImGui_ImplSDL3_NewFrame();
                 ImGui::NewFrame();
 
@@ -10067,6 +10099,22 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 ImGui::PopStyleColor();
 
                 ImGui::Render();
+                if (first_status_frame) {
+                    // Unconditional one-shot dump: these five numbers separate every way this
+                    // screen can be black (backend never built, empty draw list, zero display
+                    // size, or a draw that is happening but not reaching the TV).
+                    const ImDrawData* dd = ImGui::GetDrawData();
+                    const ImGuiIO& dio = ImGui::GetIO();
+                    char diag[512];
+                    _snprintf_s(diag, sizeof(diag), _TRUNCATE,
+                                "bootstrap frame 1: DisplaySize=%.1fx%.1f CmdLists=%d Vtx=%d Idx=%d "
+                                "device_objects_state=%d last_failure=%s hr=0x%08lX clear=visible-slate",
+                                dio.DisplaySize.x, dio.DisplaySize.y, dd ? dd->CmdListsCount : -1,
+                                dd ? dd->TotalVtxCount : -1, dd ? dd->TotalIdxCount : -1,
+                                app.renderer.ImGuiDeviceObjectsState(), app.renderer.ImGuiLastFailure(),
+                                static_cast<unsigned long>(app.renderer.ImGuiLastFailureHr()));
+                    pt::uwp::BootLog(diag);
+                }
                 pt::uwp::Step("startup: bootstrap status frame EndFrame (D3D12 present)");
                 app.renderer.EndFrame(true);
                 if (first_status_frame) {
@@ -10081,6 +10129,10 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         cancel_worker.store(true, std::memory_order_release);
         if (worker.joinable()) worker.join();
     }
+
+    // Back to the normal pure-black scene clear: the visible-slate override exists only so the
+    // pre-game status screen is distinguishable from "nothing presented at all".
+    app.renderer.SetBootstrapClear(false);
 
     int result = 0;
     if (!quit_requested && !game_dir.empty()) {

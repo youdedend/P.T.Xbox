@@ -266,6 +266,30 @@ bool Renderer::Init(SDL_Window* window, const RendererSettings& settings) {
 #endif
 }
 
+int Renderer::ImGuiDeviceObjectsState() const {
+#ifdef _WIN32
+    return d3d12_ ? d3d12_->ImGuiDeviceObjectsState() : -1;
+#else
+    return imgui_ready_ ? 1 : -1;
+#endif
+}
+
+const char* Renderer::ImGuiLastFailure() const {
+#ifdef _WIN32
+    return d3d12_ ? d3d12_->ImGuiLastFailure() : "no d3d12 backend";
+#else
+    return imgui_ready_ ? "none" : "no backend";
+#endif
+}
+
+long Renderer::ImGuiLastFailureHr() const {
+#ifdef _WIN32
+    return d3d12_ ? d3d12_->ImGuiLastFailureHr() : 0L;
+#else
+    return 0L;
+#endif
+}
+
 void Renderer::ImGuiNewFrame() {
     if (!imgui_ready_) {
         return;
@@ -2233,7 +2257,15 @@ bool Renderer::BeginFrameD3D12(bool present) {
     gpu::CommandList& cmd = *list_;
     cmd.Barrier(ColorBarrier(scene_color_.image, PipelineStage::AllCommands, 0, Layout::Undefined, PipelineStage::ColorAttachmentOutput,
                              gpu::Bits(gpu::Access::ColorAttachmentWrite), Layout::ColorAttachment));
-    gpu::Attachment color{scene_color_.view, gpu::LoadOp::Clear, {{0.0f, 0.0f, 0.0f, 1.0f}}};
+    // Pre-game bootstrap: clear to a visible dark slate, not pure black, so a lit TV proves the
+    // swapchain present itself works before any scene or UI exists (a black TV is ambiguous).
+    const ImVec4& bg = ui::ThemeTokens::background;
+    gpu::ClearColor scene_clear{};
+    scene_clear.float32[0] = bootstrap_clear_ ? bg.x : 0.0f;
+    scene_clear.float32[1] = bootstrap_clear_ ? bg.y : 0.0f;
+    scene_clear.float32[2] = bootstrap_clear_ ? bg.z : 0.0f;
+    scene_clear.float32[3] = 1.0f;
+    gpu::Attachment color{scene_color_.view, gpu::LoadOp::Clear, scene_clear};
     const gpu::Rect2D area{{0, 0}, RenderExtent()};
     cmd.BeginRendering(area, {&color, 1});
     cmd.EndPass();

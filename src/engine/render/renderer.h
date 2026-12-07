@@ -76,6 +76,14 @@ public:
     bool SplitForExternal(VkSemaphore signal, uint64_t signal_value, VkSemaphore wait, uint64_t wait_value);
     void Resize(uint32_t width, uint32_t height);
     void SetVsync(bool enabled);
+    // The pre-game bootstrap loop draws its status screen before any scene exists. A clear
+    // to pure black is indistinguishable from "nothing is being presented at all" on a TV,
+    // so the status screen clears to a visible dark slate instead (ThemeTokens::background).
+    void SetBootstrapClear(bool enabled) { bootstrap_clear_ = enabled; }
+    // Which lazy ImGui D3D12 device-object step (if any) failed; -1 = no backend, 1 = ready.
+    int ImGuiDeviceObjectsState() const;
+    const char* ImGuiLastFailure() const;
+    long ImGuiLastFailureHr() const;
     void SetHdr(bool enabled);
     void SetHdrLevels(int paper_white, int peak, int ui_white = 0);
 #ifdef _WIN32
@@ -249,6 +257,7 @@ private:
     int swapchain_window_w_ = 0;
     int swapchain_window_h_ = 0;
     bool imgui_ready_ = false;
+    bool bootstrap_clear_ = false;
     bool output_ready_ = false;
     bool targets_missing_ = false;
     std::chrono::steady_clock::time_point targets_retry_at_{};

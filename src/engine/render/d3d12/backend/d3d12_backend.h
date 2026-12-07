@@ -65,6 +65,11 @@ public:
     virtual void ImGuiNewFrame() = 0;
     virtual void RenderImGui(gpu::CommandList& list, ImDrawData* data) = 0;
     virtual void ShutdownImGui() = 0;
+    // The D3D12 ImGui backend creates its device objects lazily on the first NewFrame().
+    // A failed creation makes every RenderDrawData() a no-op; these report which step failed.
+    virtual int ImGuiDeviceObjectsState() const { return -1; }
+    virtual const char* ImGuiLastFailure() const { return "n/a"; }
+    virtual long ImGuiLastFailureHr() const { return 0; }
     virtual void DestroySwapchain() = 0;
     virtual bool FrameGenAvailable(FrameGenOwner owner, std::string& reason) = 0;
     virtual void SetFrameGenOwner(FrameGenOwner owner) = 0;

@@ -118,3 +118,48 @@ asserts `bd != nullptr` and then dereferences `bd->WantUpdateMonitors` / `bd->Wa
 **Crash triage:** the SEH filter now logs `RVA = RIP - GetModuleHandleW(nullptr)`, the faulting address,
 and `access=read|write|execute`, plus the `pt::uwp::LastStep()` breadcrumb. With the **separate**
 `P.T.Xbox-UWP-x64-symbols` artifact (PDBs, never inside the sideload ZIP) an RVA maps straight to a line.
+
+## 18. A silently-blank ImGui screen: the lazy backend is never given a frame
+
+**Symptom (verified on Xbox Series S, build `47760411341`):** zero crashes and a locked 60.0 FPS for
+150 s, but the TV stayed solid black. `pt_boot.log` showed `first bootstrap status frame ... enter`,
+`bootstrap status frame presented enter`, then nothing. No crash, no error, no UI.
+
+**Cause:** the bootstrap status loop called `ImGui_ImplSDL3_NewFrame()` but never
+`app.renderer.ImGuiNewFrame()`. The D3D12 backend creates its root signatures, PSOs, font texture
+and texture-upload command list inside `ImGui_ImplDX12_NewFrame()` → `CreateDeviceObjects()`, which
+runs **lazily on the first NewFrame**. Without that call `pPipelineStateLinear` stays null and
+`ImGui_ImplDX12_RenderDrawData()` returns immediately on every frame: 60 FPS of nothing.
+
+The landmine-17 hardening turned a hard crash into this silent no-op — better, but still invisible.
+**A guard that prevents a crash must also report itself.** Hence the paired diagnostics added here:
+the frame-1 dump logs `DisplaySize`, `CmdLists`, `Vtx`, `Idx`, `device_objects_state`,
+`last_failure`, and the HRESULT unconditionally.
+
+**Rules:**
+- Every place that draws ImGui must call `Renderer::ImGuiNewFrame()` before `ImGui::NewFrame()`.
+  There are three such sites; a new one that forgets it renders a black screen with no error.
+- A pure-black clear is indistinguishable from "nothing is being presented". The pre-game bootstrap
+  loop sets `Renderer::SetBootstrapClear(true)`, which clears to `ThemeTokens::background`
+  (`#0E0D0C`-ish warm slate) instead of black, and is switched back off before gameplay.
+- If a "keep it safe" early-return hides real work, log the reason once — otherwise the next hardware
+  report is a black screen with a clean 60 FPS and no way to tell why.
+
+## 19. A bootstrap asset scan that waits silently for minutes
+
+**Symptom (same run):** `BootstrapGameAssets` produced no log lines for 150 s.
+
+**Cause:** scan progress was written only into the mutex-protected `BootstrapProgress` struct that
+the status screen reads. With no game files present the scan simply found nothing, returned a failure
+result, and the loop retried every 3 s — forever, invisibly.
+
+**Fixes:** every probe now writes to `pt_boot.log` (`bootstrap scan: start; LocalState=...`,
+per-candidate `found/no game files in ...`, per-drive `scanned drive ...`, per-file
+`copy ok/FAILED <name> <MB> in <s>`, and a terminal `NOTHING FOUND - waiting for the user to
+upload ...`). Automatic rescan backs off 3 s → 15 s, and a 20 s heartbeat logs the live stage so
+"nothing in the log" is never ambiguous again.
+
+**Also fixed:** `D:\DevelopmentFiles` — the Xbox Device Portal "Development Files" location that
+Gate B requires — was never searched. It is now probed per drive (before the plain drive roots) for
+both pre-extracted `game` folders and `.pkg` packages; it is the most likely place a package is
+dropped instead of `LocalState`.

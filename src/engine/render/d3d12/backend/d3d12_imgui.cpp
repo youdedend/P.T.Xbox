@@ -59,6 +59,32 @@ extern "C" const char* ImGui_ImplDX12_UwpLastFailure();
 extern "C" HRESULT ImGui_ImplDX12_UwpLastFailureHr();
 #endif
 
+int DeviceImpl::ImGuiDeviceObjectsState() const {
+#ifdef PT_XBOX_UWP
+    return imgui_ ? ImGui_ImplDX12_UwpDeviceObjectsState() : -1;
+#else
+    // Desktop uses the unpatched upstream backend, which has no such reporting.
+    return imgui_ ? 1 : -1;
+#endif
+}
+
+const char* DeviceImpl::ImGuiLastFailure() const {
+#ifdef PT_XBOX_UWP
+    const char* step = imgui_ ? ImGui_ImplDX12_UwpLastFailure() : nullptr;
+    return step ? step : "none";
+#else
+    return "n/a";
+#endif
+}
+
+long DeviceImpl::ImGuiLastFailureHr() const {
+#ifdef PT_XBOX_UWP
+    return imgui_ ? static_cast<long>(ImGui_ImplDX12_UwpLastFailureHr()) : 0L;
+#else
+    return 0L;
+#endif
+}
+
 void DeviceImpl::ImGuiNewFrame() {
     if (!imgui_) {
         return;

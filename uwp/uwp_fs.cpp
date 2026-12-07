@@ -11,7 +11,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
+#include <format>
+#include <string>
+#include <system_error>
+#include <type_traits>
+#include <utility>
 
 #include "uwp_platform.h"
 #include "uwp_pkg_extract.h"
@@ -253,6 +259,26 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
             on_progress(BootstrapProgress{std::move(stage), std::move(detail), done, total});
         }
     };
+    // Progress used to live only in the mutex-protected struct the status screen reads, so a
+    // scan that found nothing produced a silent 60 FPS black screen for minutes with no way to
+    // tell "still looking" from "stuck". Every probe now leaves a line in pt_boot.log.
+    auto scanlog = [](std::string text, auto&&... parts) {
+        std::string line = "bootstrap scan: ";
+        line += text;
+        auto append = [&line](const auto& part) {
+            using T = std::decay_t<decltype(part)>;
+            line += ' ';
+            if constexpr (std::is_same_v<T, std::filesystem::path>) {
+                line += PathUtf8(part);
+            } else {
+                line += part;
+            }
+        };
+        (append(parts), ...);
+        BootLog(line);
+    };
+    BootLog(std::string("bootstrap scan: start; LocalState=") + PathUtf8(LocalStateFolder()) +
+            " InstalledLocation=" + PathUtf8(InstalledPackageFolder()));
 
     const std::filesystem::path local_state = LocalStateFolder();
     const std::filesystem::path installed = InstalledPackageFolder();
@@ -269,8 +295,10 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
             res.ok = true;
             res.game_dir = cand;
             res.source_description = desc;
+            scanlog("found game files in", cand, desc);
             return res;
         }
+        scanlog("no game files in", cand, desc);
     }
 
     // 2. Check removable USB drives (D:\ .. Z:\) for pre-extracted P.T. folders.
@@ -286,6 +314,8 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
         }
     }
 
+    scanlog("LocalState .pkg candidates", local_state, std::to_string(pkg_candidates.size()) + " found");
+    uint32_t drives_seen = 0;
     for (wchar_t drive = L'D'; drive <= L'Z'; ++drive) {
         if (cancel && cancel->load(std::memory_order_acquire)) {
             res.error_message = "Cancelled.";
@@ -294,8 +324,16 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
         wchar_t root_buf[4] = {drive, L':', L'\\', L'\0'};
         const std::filesystem::path root(root_buf);
         if (!DirectoryExistsFromApp(root)) continue;
+        ++drives_seen;
 
+        // D:\DevelopmentFiles is where Xbox Device Portal puts the "Development Files" a dev-mode
+        // console can browse; landmine Gate B requires it be searched, and it is the most likely
+        // place a P.T. package is dropped rather than LocalState.
         const std::filesystem::path usb_dirs[] = {
+            root / "DevelopmentFiles" / "PT" / "game",
+            root / "DevelopmentFiles" / "PT",
+            root / "DevelopmentFiles" / "CUSA01127",
+            root / "DevelopmentFiles",
             root / "PT" / "game",
             root / "PT",
             root / "CUSA01127",
@@ -306,8 +344,10 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
             if (HasGameFiles(d)) {
                 // Copy USB game files into fast internal Xbox NVMe LocalState\game if not already copied.
                 const std::filesystem::path dest_game = local_state / "game";
+                scanlog("copying game files to internal SSD from", d, "destination LocalState\\game");
                 CreateDirectoriesFromApp(dest_game);
                 const auto usb_files = ListDirectoryFromApp(d);
+                scanlog("copy source listing", d, std::to_string(usb_files.size()) + " entr(ies)");
                 uint64_t idx = 0;
                 for (const auto& f : usb_files) {
                     if (cancel && cancel->load(std::memory_order_acquire)) {
@@ -317,7 +357,19 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
                     if (FileExistsFromApp(f)) {
                         report("Copying P.T. game files from USB to internal SSD...", PathUtf8(f.filename()), idx,
                                usb_files.size());
-                        CopyFileFromApp(f, dest_game / f.filename());
+                        // One line per file: a copy that stalls on a slow/stuck USB device shows
+                        // exactly which file it stopped on instead of a silent 60 FPS wait.
+                        const auto started = std::chrono::steady_clock::now();
+                        const bool copied = CopyFileFromApp(f, dest_game / f.filename());
+                        const double seconds =
+                            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+                        std::string line = "bootstrap scan: copy ";
+                        line += copied ? "ok " : "FAILED ";
+                        line += PathUtf8(f.filename());
+                        std::error_code size_ec;
+                        const auto bytes = std::filesystem::file_size(f, size_ec);
+                        line += std::format(" {:.1f} MB in {:.2f} s", size_ec ? 0.0 : bytes / (1024.0 * 1024.0), seconds);
+                        BootLog(line);
                     } else if (DirectoryExistsFromApp(f)) {
                         for (const auto& sub_f : ListDirectoryFromApp(f)) {
                             if (FileExistsFromApp(sub_f)) {
@@ -340,14 +392,18 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
             }
         }
 
-        for (const auto& sub : {root, root / "PT"}) {
+        for (const auto& sub : {root, root / "PT", root / "DevelopmentFiles"}) {
             for (const auto& entry : ListDirectoryFromApp(sub)) {
                 if (ToLowerAscii(PathUtf8(entry.extension())) == ".pkg" && FileExistsFromApp(entry)) {
                     pkg_candidates.push_back(entry);
+                    scanlog("queued .pkg for extraction", entry);
                 }
             }
         }
+        scanlog("scanned drive", root, "no game files");
     }
+    scanlog("drive scan finished", std::to_string(drives_seen) + " drive(s) present",
+            std::to_string(pkg_candidates.size()) + " .pkg candidate(s)");
 
     // 3. If a PS4 fPKG (.pkg) was found in LocalState or USB, extract it in-process to LocalState\game.
     if (!pkg_candidates.empty()) {
@@ -383,6 +439,8 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
     }
 
     res.error_message = "No P.T. game files or .pkg package found in LocalState or removable USB storage.";
+    BootLog("bootstrap scan: NOTHING FOUND - waiting for the user to upload game files to LocalState "
+            "(LocalState\\game with chunk1.psarc + texture.qar, or a .pkg) or to a USB/DevelopmentFiles drive");
     return res;
 }
 
