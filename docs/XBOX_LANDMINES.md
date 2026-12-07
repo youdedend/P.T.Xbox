@@ -290,3 +290,41 @@ Rule out the hang locally with a host simulation of the algorithm before spendin
 `pt_boot.log` mirror only relays Warn/Error. `uwp::BootLog` opens, writes and closes per call, so it
 survives any later hang. Builds now write `audio init: begin`, `audio init: done -- ready=..`,
 `audio: xaudio2: ...` step lines, and `gameplay frame 1/2/3 presented` for the first three presents.
+
+## 23. `<xaudio2.h>` is APP-partition, but it drags in the desktop COM surface
+
+Adding the XAudio2 backend passed compilation and then failed the AppContainer audit:
+
+```
+Disallowed import symbol 'LoadLibraryExW' (from 'api-ms-win-core-libraryloader-l1-2-0.dll')
+```
+
+`xaudio2.h` itself is correctly scoped — `XAudio2Create` is a plain `__declspec(dllimport)` and the
+whole body sits inside `WINAPI_PARTITION_APP`. The problem is one line of its include list:
+
+```c
+#include <objbase.h>   // -> combaseapi.h, coml2api.h, objidl.h, urlmon.h, propidl.h
+```
+
+`objbase.h` reaches into the **Desktop Partition** for the COM/urlmon declarations. Because the
+project never defines `WINAPI_FAMILY` (the WindowsStore CMake platform and the CI's
+`vcvars x64 uwp` do not set it for a Ninja configure — only MSBuild project templates do), those
+desktop declarations were visible, and a desktop-only loader entry point ended up referenced from
+the new translation unit.
+
+**Fix, matching the pattern already used for ImGui and HarfBuzz:**
+
+```cmake
+set_source_files_properties("src/engine/audio/uwp_audio_xaudio2.cpp"
+  PROPERTIES COMPILE_DEFINITIONS "WINAPI_FAMILY=WINAPI_FAMILY_APP")
+```
+
+**Do not "fix" this in the audit whitelist.** `tests/audit_uwp_imports_test.py` deliberately
+asserts that `LoadLibraryExW` fails *even from an allowed DLL* (`test_banned_symbols_fail_even_in_allowed_dll`).
+That is the guardrail doing its job, and widening `ALLOWED_APISET_SYMBOLS` to accommodate a backend
+would disable it for every future change.
+
+Wider note: ~25 engine files still call `LoadLibraryExW` / `GetModuleHandleW` / `CreateFileW`
+outside any `PT_XBOX_UWP` guard, so `WINAPI_FAMILY=WINAPI_FAMILY_APP` cannot be turned on for the
+whole build without first auditing all of them. Until then the import audit remains the backstop
+that catches a desktop-only reference *after* a build rather than at compile time.

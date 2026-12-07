@@ -30,6 +30,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(PT_XBOX_UWP)
   # WindowsStore /ZW and AppContainer require the dynamic Universal CRT (/MD, /MDd)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+  # NOTE: WINAPI_FAMILY=WINAPI_FAMILY_APP is deliberately NOT set for the whole build. It would
+  # make the SDK reject desktop-only entry points at compile time, which is the right long-term
+  # shape, but ~25 engine files (d3d12_neural, d3d12_upscale, fsr_ray_regeneration, vk_layers, ...)
+  # call LoadLibraryExW / GetModuleHandleW / CreateFileW outside any PT_XBOX_UWP guard today.
+  # Collapsing that into one build is its own change; the import audit still catches any *linked*
+  # violation, which is what actually ships. See docs/XBOX_LANDMINES.md section 23.
 else()
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
@@ -53,6 +59,13 @@ list(FILTER PT_ENGINE_SOURCES EXCLUDE REGEX "src/engine/render/d3d12/backend/")
 if(PT_XBOX_UWP)
   list(FILTER PT_ENGINE_SOURCES EXCLUDE REGEX
     "src/engine/render/(vk|vk_context|vk_layers|intel_vulkan_driver|vk/vk_device|vk/vk_command_list|d3d12/vk_d3d12_share|d3d12/present/xefg_presenter|d3d12/present/sl_dlssg_presenter)\\.cpp$")
+  # <xaudio2.h> is an APP-partition header, but it includes <objbase.h>, which in turn reaches
+  # the Desktop Partition's COM/urlmon declarations. Building that one translation unit for the
+  # APP family keeps the desktop surface out, so the SDK cannot hand us a desktop-only entry
+  # point (a LoadLibraryExW reference reached the executable and failed the AppContainer import
+  # audit). Same pattern the vendored ImGui/HarfBuzz sources already use.
+  set_source_files_properties("src/engine/audio/uwp_audio_xaudio2.cpp"
+    PROPERTIES COMPILE_DEFINITIONS "WINAPI_FAMILY=WINAPI_FAMILY_APP")
 endif()
 
 # The release version and metadata endpoint shared by the game and installers (docs/updates.md).
