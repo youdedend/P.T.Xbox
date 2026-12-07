@@ -1,5 +1,6 @@
 #include "engine/platform/os.h"
 #include "engine/render/renderer.h"
+#include "engine/ui/theme_tokens.h"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -290,7 +291,7 @@ bool Renderer::InitImGui(SDL_Window* window) {
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
     io.IniFilename = "pt_imgui.ini";
-    ImGui::StyleColorsDark();
+    ui::ApplyThemeTokens();
     ImGui_ImplSDL3_InitForVulkan(window);
     g_imgui_format = gpu::vk::Native(final_format_);
     ImGui_ImplVulkan_InitInfo info{};
@@ -1798,7 +1799,7 @@ bool Renderer::InitD3D12(const RendererSettings& settings) {
 #else
         ImGui::GetIO().IniFilename = "pt_imgui.ini";
 #endif
-        ImGui::StyleColorsDark();
+        ui::ApplyThemeTokens();
 #ifdef PT_XBOX_UWP
         uwp::BootLog("ImGui SDL3 backend initialization enter");
 #endif

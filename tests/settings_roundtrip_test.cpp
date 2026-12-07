@@ -62,6 +62,26 @@ int main(int argc, char** argv) {
     Check("defaults", Same(RoundTrip(ini, {}), {}));
 
     {
+        const std::filesystem::path crc_ini = dir / "crc-recovery.ini";
+        pt::AppSettings first{};
+        first.display.width = 1920;
+        pt::AppSettings second{};
+        second.display.width = 1280;
+        Check("save checksum-backed settings", pt::SaveAppSettings(crc_ini, first) && pt::SaveAppSettings(crc_ini, second));
+        {
+            std::ifstream saved_in(crc_ini, std::ios::binary);
+            const std::string saved((std::istreambuf_iterator<char>(saved_in)), std::istreambuf_iterator<char>());
+            Check("settings CRC32 footer emitted", saved.find("; pt_crc32 = ") != std::string::npos);
+        }
+        {
+            std::ofstream corrupt(crc_ini, std::ios::binary | std::ios::trunc);
+            corrupt << "[display]\nwidth = corrupted\n";
+        }
+        pt::AppSettings recovered{};
+        Check("CRC mismatch recovers last good backup", pt::LoadAppSettings(crc_ini, recovered) && recovered.display.width == first.display.width);
+    }
+
+    {
         const auto old = LoadText(ini, "[upscaling]\nneural_quality=performance\n");
         Check("legacy Performance keeps its Small model", old.upscaling.neural_model == "small");
         const auto balanced = LoadText(ini, "[upscaling]\nneural_quality=balanced\n");

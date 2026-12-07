@@ -4,10 +4,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <cstdio>
 #include <fstream>
+#include <iomanip>
 #include <cmath>
 #include <map>
 #include <sstream>
+#include <string_view>
 
 #include "engine/core/log.h"
 #include "engine/platform/graphics_presets.h"
@@ -19,6 +23,57 @@ namespace pt {
 namespace {
 
 using Values = std::map<std::string, std::string>;
+
+uint32_t Crc32(std::string_view data) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (unsigned char byte : data) {
+        crc ^= byte;
+        for (int bit = 0; bit < 8; ++bit) {
+            const uint32_t mask = 0u - (crc & 1u);
+            crc = (crc >> 1u) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+std::string WithCrcFooter(std::string data) {
+    if (data.empty() || data.back() != '\n') data.push_back('\n');
+    std::ostringstream footer;
+    footer << "; pt_crc32 = " << std::uppercase << std::hex << std::setw(8) << std::setfill('0') << Crc32(data) << '\n';
+    data += footer.str();
+    return data;
+}
+
+bool HasValidCrcFooter(std::string_view data) {
+    constexpr std::string_view prefix = "; pt_crc32 = ";
+    const size_t marker = data.rfind(prefix);
+    if (marker == std::string_view::npos) return true; // Legacy settings remain readable.
+    if (marker != 0 && data[marker - 1] != '\n') return false;
+    const size_t end = data.find_first_of("\r\n", marker);
+    const size_t digits_end = end == std::string_view::npos ? data.size() : end;
+    if (digits_end - marker != prefix.size() + 8) return false;
+    uint32_t expected = 0;
+    for (size_t i = marker + prefix.size(); i < digits_end; ++i) {
+        const char c = data[i];
+        const uint32_t digit = c >= '0' && c <= '9' ? static_cast<uint32_t>(c - '0')
+                              : c >= 'A' && c <= 'F' ? static_cast<uint32_t>(c - 'A' + 10)
+                              : c >= 'a' && c <= 'f' ? static_cast<uint32_t>(c - 'a' + 10) : 16u;
+        if (digit > 15u) return false;
+        expected = (expected << 4u) | digit;
+    }
+    return Crc32(data.substr(0, marker)) == expected;
+}
+
+bool ReadSettingsFile(const std::filesystem::path& path, std::string& content) {
+    std::FILE* f = os::OpenFile(path, "rb");
+    if (!f) return false;
+    content.clear();
+    char buf[4096];
+    while (size_t n = std::fread(buf, 1, sizeof(buf), f)) content.append(buf, n);
+    const bool ok = std::ferror(f) == 0;
+    std::fclose(f);
+    return ok;
+}
 
 std::string Trim(const std::string& text) {
     const size_t begin = text.find_first_not_of(" \t\r\n");
@@ -92,14 +147,19 @@ void Read(const Values& values, const char* key, std::string& out) {
 }
 
 bool LoadAppSettings(const std::filesystem::path& path, AppSettings& out) {
-    std::FILE* f = os::OpenFile(path, "rb");
-    if (!f) {
-        return false;
-    }
     std::string content;
-    char buf[4096];
-    while (size_t n = std::fread(buf, 1, sizeof(buf), f)) content.append(buf, n);
-    std::fclose(f);
+    if (!ReadSettingsFile(path, content)) return false;
+    if (!HasValidCrcFooter(content)) {
+        std::filesystem::path backup = path;
+        backup += ".bak";
+        std::string backup_content;
+        if (!ReadSettingsFile(backup, backup_content) || !HasValidCrcFooter(backup_content)) {
+            LogWarn("settings: CRC32 mismatch in {} and no valid backup; keeping defaults", os::PathToUtf8(path));
+            return false;
+        }
+        LogWarn("settings: CRC32 mismatch in {}; recovered the last valid settings from .bak", os::PathToUtf8(path));
+        content = std::move(backup_content);
+    }
     std::istringstream in(content);
     const Values v = Parse(in);
     Read(v, "display.width", out.display.width);
@@ -680,37 +740,56 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& s) {
     }
 #ifdef PT_XBOX_UWP
     if (!path.parent_path().empty()) pt::uwp::CreateDirectoriesFromApp(path.parent_path());
-    const std::string data = text.str();
+    const std::string data = WithCrcFooter(text.str());
     const auto write = [&](const std::filesystem::path& file) {
         std::FILE* f = os::OpenFile(file, "wb");
         if (!f) return false;
         const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size() && std::fflush(f) == 0;
-        std::fclose(f);
-        return ok;
+        const bool closed = std::fclose(f) == 0;
+        return ok && closed;
     };
     std::filesystem::path temp = path;
     temp += ".tmp";
-    if (write(temp)) {
-        if (pt::uwp::MoveFileFromApp(temp, path, true)) return true;
-        pt::uwp::DeleteFileFromApp(temp);
+    std::filesystem::path backup = path;
+    backup += ".bak";
+    std::filesystem::path backup_temp = backup;
+    backup_temp += ".tmp";
+    pt::uwp::DeleteFileFromApp(backup_temp);
+    if (pt::uwp::FileExistsFromApp(path)) {
+        if (!pt::uwp::CopyFileFromApp(path, backup_temp) || !pt::uwp::MoveFileFromApp(backup_temp, backup, true)) {
+            pt::uwp::DeleteFileFromApp(backup_temp);
+            LogWarn("settings: cannot preserve last good backup for {}", pt::os::PathToUtf8(path));
+            return false;
+        }
     }
-    if (!write(path)) {
-        LogWarn("settings: cannot write {}", pt::os::PathToUtf8(path));
+    if (!write(temp)) {
+        pt::uwp::DeleteFileFromApp(temp);
+        LogWarn("settings: cannot write temporary settings file {}", pt::os::PathToUtf8(temp));
         return false;
     }
-    return true;
+    if (pt::uwp::MoveFileFromApp(temp, path, true)) return true;
+    pt::uwp::DeleteFileFromApp(temp);
+    LogWarn("settings: atomic replacement failed for {}; previous file preserved", pt::os::PathToUtf8(path));
+    return false;
 #else
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
+    const std::string data = WithCrcFooter(text.str());
     const auto write = [&](const std::filesystem::path& file) {
         std::ofstream out(file, std::ios::binary | std::ios::trunc);
         if (!out) return false;
-        out << text.str();
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
         out.flush();
         return static_cast<bool>(out);
     };
     std::error_code link_error;
     if (!std::filesystem::is_symlink(path, link_error)) {
+        if (std::filesystem::exists(path, link_error) && !link_error) {
+            std::filesystem::path backup = path;
+            backup += ".bak";
+            std::filesystem::copy_file(path, backup, std::filesystem::copy_options::overwrite_existing, link_error);
+            if (link_error) LogWarn("settings: could not refresh backup {} ({})", pt::os::PathToUtf8(backup), link_error.message());
+        }
         std::filesystem::path temp = path;
         temp += ".tmp";
         if (write(temp)) {

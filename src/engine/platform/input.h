@@ -75,6 +75,8 @@ enum PadButton : uint32_t {
 };
 
 uint32_t PlayerButtonsFromRaw(uint32_t raw);
+// Circular deadzone: suppresses center drift without favoring either stick axis.
+glm::vec2 ApplyRadialDeadZone(glm::vec2 stick, float dead_zone);
 
 enum class KeyAction : uint8_t {
     WalkForward, WalkBack, WalkLeft, WalkRight, PadUp, PadDown, PadLeft, PadRight, Zoom, Act, Menu, Confirm, Cancel, PcSettings, MenuColumn,

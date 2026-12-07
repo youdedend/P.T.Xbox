@@ -200,22 +200,17 @@ bool MoveFileFromApp(const std::filesystem::path& src, const std::filesystem::pa
     if (dst.has_parent_path()) {
         CreateDirectoriesFromApp(dst.parent_path());
     }
-    if (FileExistsFromApp(dst)) {
-        if (!replace_existing) {
-            return false;
-        }
-        DeleteFileFromApp(dst);
-    }
     const std::wstring wsrc = NormalizeWidePath(src);
     const std::wstring wdst = NormalizeWidePath(dst);
-    if (MoveFileFromAppW(wsrc.c_str(), wdst.c_str())) {
-        return true;
+    if (FileExistsFromApp(dst)) {
+        if (!replace_existing) return false;
+        // ReplaceFileFromApp is the AppContainer-safe atomic replacement API. Never
+        // delete the old file first: a failed replacement must leave the last good save.
+        return ReplaceFileFromAppW(wdst.c_str(), wsrc.c_str(), nullptr, 0, nullptr, nullptr) != FALSE;
     }
-    if (CopyFileFromApp(src, dst)) {
-        DeleteFileFromApp(src);
-        return true;
-    }
-    return false;
+    // Same-volume rename is atomic. Avoid the old copy/delete fallback, which exposed
+    // truncated settings when power was lost during the copy.
+    return MoveFileFromAppW(wsrc.c_str(), wdst.c_str()) != FALSE;
 }
 
 std::vector<std::filesystem::path> ListDirectoryFromApp(const std::filesystem::path& dir, bool* out_dirs_only) {

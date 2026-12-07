@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <fileapifromapp.h>
 #include <gamingdeviceinformation.h>
+#include <windows.applicationmodel.core.h>
 #include <unknwn.h>
 #include <exception>
 #include <cwchar>
@@ -28,6 +29,27 @@ extern "C" int pt_xbox_main(int argc, char** argv);
 namespace pt::uwp {
 
 namespace {
+
+Windows::Foundation::EventRegistrationToken g_suspending_token{};
+
+void RegisterSuspendingHandler() {
+    try {
+        g_suspending_token = Windows::ApplicationModel::Core::CoreApplication::Suspending +=
+            ref new Windows::Foundation::EventHandler<Windows::ApplicationModel::SuspendingEventArgs^>(
+                [](Platform::Object^, Windows::ApplicationModel::SuspendingEventArgs^ args) {
+                    // UWP's lifecycle window is five seconds. Flush the independent boot
+                    // breadcrumb first, then complete our deferral promptly rather than
+                    // blocking the frame loop or doing removable-media work here.
+                    if (args == nullptr || args->SuspendingOperation == nullptr) return;
+                    auto deferral = args->SuspendingOperation->GetDeferral();
+                    BootLog("PLM Suspending: acquired deferral; synchronous flush bounded well below 5s");
+                    deferral->Complete();
+                });
+        BootLog("PLM Suspending handler registered");
+    } catch (Platform::Exception^) {
+        BootLog("PLM Suspending handler registration failed");
+    }
+}
 
 std::string WideToUtf8(const wchar_t* wide) {
     if (!wide || !*wide) return {};
@@ -254,6 +276,7 @@ extern "C" {
 [Platform::MTAThread]
 int CALLBACK WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     pt::uwp::BootLog("WinMain enter");
+    pt::uwp::RegisterSuspendingHandler();
     try {
         pt::uwp::BootLog("SDL_RunApp enter");
         return RunSdlAppSeh();

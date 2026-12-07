@@ -43,6 +43,7 @@
 #include <cctype>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <ctime>
 #include <cstdlib>
 #include <cstring>
@@ -9849,6 +9850,23 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     // Phase 2: Initialize LocalState logging, LAN TCP log streaming, settings, and input/audio devices.
     const std::filesystem::path user_dir = UserDataDir();
     pt::uwp::CreateDirectoriesFromApp(user_dir);
+    struct XboxBootGuard {
+        std::filesystem::path marker;
+        void Complete() const { pt::uwp::DeleteFileFromApp(marker); }
+    } boot_guard{user_dir / "boot_guard.flag"};
+    const bool safe_mode = pt::uwp::FileExistsFromApp(boot_guard.marker);
+    if (std::FILE* marker = pt::uwp::OpenFileFromApp(boot_guard.marker, "wb")) {
+        static constexpr char kRunning[] = "startup-in-progress\n";
+        std::fwrite(kRunning, 1, sizeof(kRunning) - 1, marker);
+        std::fflush(marker);
+        std::fclose(marker);
+    } else {
+        pt::uwp::BootLog("Safe Mode guard marker could not be written");
+    }
+    if (safe_mode) {
+        pt::uwp::BootLog("Safe Mode enabled: previous startup did not reach clean shutdown");
+        app.options.no_mods = true;
+    }
     const std::filesystem::path log_path = app.options.log_path.empty() ? (user_dir / "pt.log") : app.options.log_path;
     if (pt::uwp::FileExistsFromApp(log_path)) {
         pt::uwp::CopyFileFromApp(log_path, log_path.parent_path() / "pt-previous.log");
@@ -9885,13 +9903,16 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     app.options.height = static_cast<uint32_t>(init_h);
     app.options.vsync = app.settings.display.vsync;
     app.renderer.SetVsync(app.settings.display.vsync);
-    app.renderer.SetHdr(app.settings.display.hdr && hdmi.hdr_active);
+    app.renderer.SetHdr(!safe_mode && app.settings.display.hdr && hdmi.hdr_active);
     app.renderer.SetHdrLevels(app.settings.display.hdr_paper_white, app.settings.display.hdr_peak, app.settings.display.hdr_ui_white);
     app.renderer.SetHdrReach(app.settings.display.hdr_reach);
     app.renderer.SetHdrLook(HdrLookOf(app.settings));
 
-    app.scene.upscale = UpscaleFromApp(app.settings);
+    app.scene.upscale = safe_mode ? pt::UpscaleSettings{} : UpscaleFromApp(app.settings);
     app.scene.upscale.frame_generation = pt::FrameGenKind::Off;
+    if (safe_mode) {
+        pt::LogWarn("uwp: Safe Mode recovery startup: mods, HDR, and optional upscaling are disabled for this run; settings are unchanged");
+    }
     ApplyGraphicsSettings(app);
     app.scene.raytracing = {};
 
@@ -11179,5 +11200,6 @@ int main(int argc, char** argv) {
     if (app.update_requested) StartUpdater(app, app.update_language);
     else if (!app.routes.Empty()) StartRouteQueueUpdater(app, app.update_language);
     pt::LogExit(result, "normal end");
+    boot_guard.Complete();
     return result;
 }

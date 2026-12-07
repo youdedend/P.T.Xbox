@@ -239,10 +239,6 @@ float Axis(SDL_Gamepad* pad, SDL_GamepadAxis axis) {
     return std::clamp(static_cast<float>(SDL_GetGamepadAxis(pad, axis)) / 32767.0f, -1.0f, 1.0f);
 }
 
-float DeadZone(float value, float dead) {
-    return std::abs(value) <= dead ? 0.0f : value;
-}
-
 uint32_t TouchHalves(SDL_Gamepad* pad) {
     if (SDL_GetNumGamepadTouchpads(pad) < 1) {
         return 0;
@@ -563,6 +559,15 @@ bool IsSteamGamepadId(uint16_t vendor, uint16_t product) {
     return vendor == 0x0F0D && (product == 0x01AB || product == 0x0196);
 }
 
+glm::vec2 ApplyRadialDeadZone(glm::vec2 stick, float dead_zone) {
+    if (!std::isfinite(stick.x) || !std::isfinite(stick.y)) return glm::vec2(0.0f);
+    const float magnitude = glm::length(stick);
+    const float dead = std::clamp(std::isfinite(dead_zone) ? dead_zone : 0.0f, 0.0f, 0.99f);
+    if (!std::isfinite(magnitude) || magnitude <= dead || magnitude <= 0.0f) return glm::vec2(0.0f);
+    const float normalized = std::clamp((std::min(magnitude, 1.0f) - dead) / (1.0f - dead), 0.0f, 1.0f);
+    return stick * (normalized / magnitude);
+}
+
 uint32_t PlayerButtonsFromRaw(uint32_t raw) {
     uint32_t buttons = 0;
     for (int i = 0; i < 11; ++i) {
@@ -796,6 +801,11 @@ void InputDevice::Close(uint32_t id) {
             gyro_.Reset();
         }
         pads_.erase(it);
+        if (pads_.empty()) {
+            // Do not leave an in-progress game running without its only controller.
+            // The normal pause path applies on the next Poll and keyboard users are unaffected.
+            pause_edge_ = true;
+        }
         if (rumble_pad_ == id) {
             rumble_pad_ = 0;
             rumble_sent_[0] = rumble_sent_[1] = 0;
@@ -845,9 +855,9 @@ uint32_t InputDevice::HeldRaw(const Pad& pad) const {
 }
 
 glm::vec2 InputDevice::Stick(const Pad& pad, int x_axis, int y_axis) const {
-    const float dead = settings.stick_dead_zone;
-    return glm::vec2(DeadZone(Axis(pad.handle, static_cast<SDL_GamepadAxis>(x_axis)), dead),
-                     DeadZone(Axis(pad.handle, static_cast<SDL_GamepadAxis>(y_axis)), dead));
+    const glm::vec2 raw(Axis(pad.handle, static_cast<SDL_GamepadAxis>(x_axis)),
+                        Axis(pad.handle, static_cast<SDL_GamepadAxis>(y_axis)));
+    return ApplyRadialDeadZone(raw, settings.stick_dead_zone);
 }
 
 void InputDevice::ProcessEvent(const SDL_Event& event) {
