@@ -16,10 +16,16 @@
 #include <fileapifromapp.h>
 #include <gamingdeviceinformation.h>
 #include <windows.applicationmodel.core.h>
+#include <windows.storage.pickers.h>
+#include <shobjidl.h>
 #include <unknwn.h>
 #include <atomic>
-#include <exception>
+#include <cstdio>
 #include <cwchar>
+#include <exception>
+#include <filesystem>
+#include <string>
+#include <system_error>
 
 #include "uwp_platform.h"
 
@@ -30,6 +36,12 @@ extern "C" int pt_xbox_main(int argc, char** argv);
 namespace pt::uwp {
 
 namespace {
+
+// IWindowNative (from windows.ui.xaml.hosting.h, declared here to avoid pulling XAML into a
+// CoreWindow app). The console's CoreWindow and FolderPicker both support it.
+struct __declspec(uuid("EECDBF0E-BAE9-4CB6-A68E-9598E1CB57BB")) IWindowNativeLocal : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE get_WindowHandle(HWND* value) = 0;
+};
 
 Windows::Foundation::EventRegistrationToken g_suspending_token{};
 
@@ -229,6 +241,181 @@ void* GetCurrentCoreWindowUnknown() {
     } catch (Platform::Exception^) {
     }
     return nullptr;
+}
+
+
+// --- Folder picker + preferred game folder ------------------------------------------------
+// Xbox has no desktop shell; the WinRT FolderPicker must be brokered through the app's
+// CoreWindow and awaited with the dispatcher pumped, or the console shows nothing and the
+// call never returns. Awaiting synchronously on the UI thread would deadlock, so this runs the
+// picker with a bounded wait and pumps CoreWindow events while waiting.
+std::filesystem::path PickGameFolder(std::string* error) {
+    std::filesystem::path result;
+    auto fail = [error](const char* why) {
+        if (error) *error = why;
+        BootLog(std::string("picker: ") + why);
+        return std::filesystem::path{};
+    };
+    try {
+        auto window = Windows::UI::Core::CoreWindow::GetForCurrentThread();
+        if (window == nullptr) {
+            return fail("no CoreWindow on this thread");
+        }
+        auto picker = ref new Windows::Storage::Pickers::FolderPicker();
+        picker->SuggestedStartLocation = Windows::Storage::Pickers::PickerLocationId::DocumentsLibrary;
+        picker->FileTypeFilter->Append("*");
+        // FolderPicker is a WinRT object with no window of its own: on UWP it must be told which
+        // window owns the modal UI through IInitializeWithWindow (there is no C++/CX member for
+        // it). Without this the console shows nothing and PickSingleFolderAsync never completes.
+        {
+            IInitializeWithWindow* init = nullptr;
+            HRESULT hr = reinterpret_cast<IUnknown*>(picker)->QueryInterface(IID_PPV_ARGS(&init));
+            if (FAILED(hr) || init == nullptr) {
+                return fail("FolderPicker does not support IInitializeWithWindow");
+            }
+            // IInitializeWithWindow wants the CoreWindow's HWND, not its IUnknown. The console's
+            // CoreWindow exposes IWindowNative for that; without it the picker never appears.
+            HWND hwnd = nullptr;
+            IWindowNativeLocal* native = nullptr;
+            HRESULT hwnd_hr = reinterpret_cast<IUnknown*>(window)->QueryInterface(IID_PPV_ARGS(&native));
+            if (SUCCEEDED(hwnd_hr) && native != nullptr) {
+                hwnd_hr = native->get_WindowHandle(&hwnd);
+                native->Release();
+            }
+            if (FAILED(hwnd_hr) || hwnd == nullptr) {
+                init->Release();
+                return fail("could not get the CoreWindow HWND for the folder picker");
+            }
+            hr = init->Initialize(hwnd);
+            init->Release();
+            if (FAILED(hr)) {
+                return fail("IInitializeWithWindow::Initialize failed");
+            }
+        }
+
+        auto operation = picker->PickSingleFolderAsync();
+        if (operation == nullptr) {
+            return fail("PickSingleFolderAsync returned no operation");
+        }
+        // Wait with the dispatcher pumped. The console shows the picker as a system overlay.
+        const uint32_t started = GetTickCount();
+        while (operation->Status == Windows::Foundation::AsyncStatus::Started) {
+            PumpCoreWindowEvents();
+            Sleep(16);
+            if (GetTickCount() - started > 120000) {  // 2 minutes: the user may be browsing USB
+                operation->Cancel();
+                return fail("folder picker timed out after 120 s");
+            }
+        }
+        if (operation->Status != Windows::Foundation::AsyncStatus::Completed) {
+            return fail(operation->Status == Windows::Foundation::AsyncStatus::Canceled ? "folder picker cancelled"
+                                                                                        : "folder picker failed");
+        }
+        auto folder = operation->GetResults();
+        if (folder == nullptr || folder->Path == nullptr) {
+            return fail("folder picker returned no folder");
+        }
+        result = std::filesystem::path(folder->Path->Data());
+        BootLog("picker: chose " + result.string());
+    } catch (Platform::Exception^ e) {
+        // HRESULT is the only reliably marshallable detail without pulling in more WinRT.
+        char why[128];
+        _snprintf_s(why, sizeof(why), _TRUNCATE, "folder picker threw HRESULT 0x%08lX", static_cast<unsigned long>(e->HResult));
+        return fail(why);
+    } catch (...) {
+        return fail("folder picker threw an unknown exception");
+    }
+    return result;
+}
+
+bool SavePreferredGameDir(const std::filesystem::path& dir) {
+    if (dir.empty()) return false;
+    const std::filesystem::path ini = LocalStateFolder() / "pt.ini";
+    // pt.ini is a [section] / key=value file owned by the engine's settings writer. Only touch
+    // our own [xbox] section: rewrite the file with that section replaced and everything else
+    // copied through byte for byte, so no other setting is disturbed.
+    std::string text;
+    if (std::FILE* f = OpenFileFromApp(ini, "rb")) {
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+        std::fclose(f);
+    }
+
+    const std::string key = "game_dir=";
+    std::string out;
+    bool in_xbox = false;
+    bool wrote = false;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const size_t eol = text.find('\n', pos);
+        const size_t end = (eol == std::string::npos) ? text.size() : eol;
+        std::string line = text.substr(pos, end - pos);
+        const bool is_section = !line.empty() && line.front() == '[';
+        if (is_section) {
+            if (in_xbox && !wrote) {
+                out += key + dir.string() + "\n";
+                wrote = true;
+            }
+            in_xbox = line.rfind("[xbox]", 0) == 0;
+            if (in_xbox) {
+                out += line + "\n";
+                out += key + dir.string() + "\n";
+                wrote = true;
+            } else {
+                out += line + "\n";
+            }
+        } else if (in_xbox && line.rfind(key, 0) == 0) {
+            // replaced by the freshly written key above
+        } else {
+            if (!line.empty() || end < text.size()) out += line + "\n";
+        }
+        pos = (eol == std::string::npos) ? text.size() : eol + 1;
+    }
+    if (in_xbox && !wrote) {
+        out += key + dir.string() + "\n";
+        wrote = true;
+    }
+    if (!wrote) {
+        if (!out.empty() && out.back() != '\n') out += "\n";
+        out += "[xbox]\n";
+        out += key + dir.string() + "\n";
+    }
+
+    std::FILE* f = OpenFileFromApp(ini, "wb");
+    if (!f) {
+        BootLog("picker: could not write " + ini.string());
+        return false;
+    }
+    std::fwrite(out.data(), 1, out.size(), f);
+    std::fclose(f);
+    BootLog("picker: saved preferred game folder to " + ini.string());
+    return true;
+}
+
+std::filesystem::path LoadPreferredGameDir() {
+    if (std::FILE* f = OpenFileFromApp(LocalStateFolder() / "pt.ini", "rb")) {
+        char buf[4096];
+        size_t n;
+        std::string text;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+        std::fclose(f);
+        bool in_xbox = false;
+        size_t pos = 0;
+        while (pos < text.size()) {
+            const size_t eol = text.find('\n', pos);
+            const size_t end = (eol == std::string::npos) ? text.size() : eol;
+            const std::string line = text.substr(pos, end - pos);
+            if (!line.empty() && line.front() == '[') {
+                in_xbox = line.rfind("[xbox]", 0) == 0;
+            } else if (in_xbox && line.rfind("game_dir=", 0) == 0) {
+                const std::string value = line.substr(9);
+                if (!value.empty()) return std::filesystem::path(value);
+            }
+            pos = (eol == std::string::npos) ? text.size() : eol + 1;
+        }
+    }
+    return {};
 }
 
 void PumpCoreWindowEvents() {

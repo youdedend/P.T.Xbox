@@ -103,6 +103,7 @@
 #include "engine/vfx/vfx_system.h"
 #include "engine/script/lua_vm.h"
 #include "engine/ui/asset_browser.h"
+#include "engine/ui/theme_tokens.h"
 #include "engine/core/resource_path.h"
 #include "engine/platform/settings.h"
 #include "engine/platform/display_modes.h"
@@ -9956,26 +9957,91 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         // Automatic retry cadence while no game files exist yet; also the "still waiting" log beat.
         constexpr auto kRescanInterval = std::chrono::seconds(15);
         auto next_waiting_log = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        // Bootstrap menu actions and state (10-foot UI).
+        bool picker_requested = false;
+        bool manual_rescan = false;
+        std::filesystem::path chosen_dir;
+        std::string picker_status;
+        // A folder chosen in a previous session is honoured without rescanning every drive.
+        if (const std::filesystem::path preferred = pt::uwp::LoadPreferredGameDir(); !preferred.empty()) {
+            if (pt::uwp::DirectoryExistsFromApp(preferred)) {
+                chosen_dir = preferred;
+                picker_status = "Using the folder saved last time.";
+                pt::uwp::BootLog("bootstrap: using saved game folder " + pt::os::PathToUtf8(preferred));
+            } else {
+                pt::uwp::BootLog("bootstrap: saved game folder is gone: " + pt::os::PathToUtf8(preferred));
+            }
+        }
 
         while (!quit_requested) {
             pt::uwp::PumpCoreWindowEvents();
             SDL_Event ev{};
-            bool manual_retry = false;
             while (SDL_PollEvent(&ev)) {
                 ImGui_ImplSDL3_ProcessEvent(&ev);
                 if (ev.type == SDL_EVENT_QUIT) {
                     quit_requested = true;
                 } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                    // (A) choose a folder, (X) rescan, (B) exit -- the buttons the menu shows.
                     if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) {
-                        manual_retry = true;
+                        picker_requested = true;
+                    } else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) {
+                        manual_rescan = true;
                     } else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) {
-                        if (worker_done.load(std::memory_order_acquire)) {
-                            quit_requested = true;
-                        }
+                        quit_requested = true;
                     }
                 } else if (ev.type == SDL_EVENT_KEY_DOWN) {
-                    if (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_SPACE) manual_retry = true;
-                    else if (ev.key.key == SDLK_ESCAPE && worker_done.load(std::memory_order_acquire)) quit_requested = true;
+                    if (ev.key.key == SDLK_RETURN) picker_requested = true;
+                    else if (ev.key.key == SDLK_r) manual_rescan = true;
+                    else if (ev.key.key == SDLK_ESCAPE) quit_requested = true;
+                }
+            }
+
+            // (A) Folder picker: brokered through CoreWindow, so it is requested from the frame
+            // loop (the UI thread) and completed here before the next scan.
+            if (picker_requested) {
+                picker_requested = false;
+                pt::uwp::BootLog("bootstrap: opening the folder picker (A)");
+                std::string picker_error;
+                const std::filesystem::path picked = pt::uwp::PickGameFolder(&picker_error);
+                if (picked.empty()) {
+                    picker_status = "Folder picker: " + (picker_error.empty() ? std::string("cancelled") : picker_error);
+                    pt::uwp::BootLog("bootstrap: " + picker_status);
+                } else {
+                    chosen_dir = picked;
+                    picker_status = "Saved. Checking the folder for P.T. game data...";
+                    pt::uwp::BootLog("bootstrap: picked " + pt::os::PathToUtf8(picked));
+                    // Accept the choice only when it really holds game data.
+                    if (worker.joinable()) worker.join();
+                    pt::uwp::BootstrapResult picked_res{};
+                    const bool has_files = pt::uwp::FileExistsFromApp(picked / "pt.dat") ||
+                                           (pt::uwp::FileExistsFromApp(picked / "chunk1.psarc") &&
+                                            pt::uwp::FileExistsFromApp(picked / "texture.qar"));
+                    if (has_files) {
+                        picked_res.ok = true;
+                        picked_res.game_dir = picked;
+                        picked_res.source_description = "Chosen folder";
+                        {
+                            std::lock_guard<std::mutex> lk(progress_mu);
+                            boot_res = picked_res;
+                        }
+                        pt::uwp::SavePreferredGameDir(picked);
+                        picker_status = "Chosen folder has the game data.";
+                        worker_done.store(true, std::memory_order_release);
+                    } else {
+                        picker_status = "That folder has no chunk1.psarc + texture.qar (or pt.dat). Picking again...";
+                        pt::uwp::BootLog("bootstrap: chosen folder rejected: " + pt::os::PathToUtf8(picked));
+                        worker_done.store(false, std::memory_order_release);
+                        worker = launch_worker();
+                    }
+                }
+            }
+
+            if (manual_rescan) {
+                manual_rescan = false;
+                if (worker_done.load(std::memory_order_acquire)) {
+                    if (worker.joinable()) worker.join();
+                    last_rescan = std::chrono::steady_clock::now();
+                    worker = launch_worker();
                 }
             }
 
@@ -9988,6 +10054,8 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 }
                 if (snap.ok && !snap.game_dir.empty()) {
                     game_dir = snap.game_dir;
+                    // Remember the folder so the next boot skips the scan entirely.
+                    if (pt::uwp::LoadPreferredGameDir() != game_dir) pt::uwp::SavePreferredGameDir(game_dir);
                     pt::LogInfo("uwp: game assets ready at {} ({})", pt::os::PathToUtf8(game_dir), snap.source_description);
                     break;
                 }
@@ -9996,8 +10064,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 // identical "nothing found" lines. Back off to 15 s and stop logging repeats: the
                 // status screen already shows the last result, and (A) rescans on demand.
                 const auto since_last = now - last_rescan;
-                if (manual_retry || since_last > kRescanInterval) {
-                    if (manual_retry) pt::uwp::BootLog("bootstrap: manual rescan requested (A / Enter)");
+                if (since_last > kRescanInterval) {
                     last_rescan = now;
                     worker = launch_worker();
                 }
@@ -10040,7 +10107,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 const float ui_scale = std::clamp(vp->WorkSize.y / 1080.0f, 1.0f, 2.5f);
                 ImGui::SetNextWindowPos(vp->WorkPos);
                 ImGui::SetNextWindowSize(vp->WorkSize);
-                ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.03f, 0.03f, 0.035f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_WindowBg, pt::ui::ThemeTokens::background);
                 ImGui::Begin("##XboxBootstrap", nullptr,
                              ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                  ImGuiWindowFlags_NoBringToFrontOnFocus);
@@ -10055,43 +10122,104 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     r_snap = boot_res;
                 }
 
-                const float pad_x = vp->WorkSize.x * 0.12f;
-                const float pad_y = vp->WorkSize.y * 0.20f;
-                ImGui::SetCursorPos(ImVec2(pad_x, pad_y));
-                ImGui::BeginChild("##BootstrapBox", ImVec2(vp->WorkSize.x - pad_x * 2.0f, vp->WorkSize.y - pad_y * 1.5f), false);
+                // 10-foot layout inside the TV safe area (5% margin, ThemeTokens::safe_margin_*).
+                // ASCII-only punctuation on purpose: this text must survive any font fallback.
+                const float margin_x = vp->WorkSize.x * pt::ui::ThemeTokens::safe_margin_x;
+                const float margin_y = vp->WorkSize.y * pt::ui::ThemeTokens::safe_margin_y;
+                const float content_w = vp->WorkSize.x - margin_x * 2.0f;
+                ImGui::SetCursorPos(ImVec2(margin_x, margin_y));
+                ImGui::BeginChild("##BootstrapBox", ImVec2(content_w, vp->WorkSize.y - margin_y * 2.0f), false);
 
-                ImGui::TextColored(ImVec4(0.92f, 0.92f, 0.94f, 1.0f), "P.T.  —  Xbox Series X|S (DirectX 12)");
+                ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::text);
+                ImGui::TextUnformatted("P.T.  -  Xbox Series X|S (DirectX 12)");
+                ImGui::PopStyleColor();
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
 
+                const float body_px = pt::ui::ThemeTokens::minimum_body_px_at_1080p;
+                ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
+                ImGui::TextUnformatted("P.T. needs its game data. Nothing is copied or uploaded by this screen.");
+                ImGui::PopStyleColor();
+                ImGui::Spacing();
+                ImGui::Spacing();
+
                 if (!is_done) {
-                    ImGui::TextWrapped("%s", p_snap.stage.c_str());
+                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent);
+                    ImGui::TextUnformatted(p_snap.stage.c_str());
+                    ImGui::PopStyleColor();
                     if (!p_snap.detail.empty()) {
-                        ImGui::Spacing();
-                        ImGui::TextColored(ImVec4(0.70f, 0.72f, 0.76f, 1.0f), "%s", p_snap.detail.c_str());
+                        ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
+                        ImGui::TextWrapped("%s", p_snap.detail.c_str());
+                        ImGui::PopStyleColor();
                     }
                     ImGui::Spacing();
                     const float frac = p_snap.total > 0 ? static_cast<float>(double(p_snap.done) / double(p_snap.total)) : 0.0f;
-                    ImGui::ProgressBar(frac, ImVec2(-1.0f, 28.0f * ui_scale));
+                    ImGui::ProgressBar(frac, ImVec2(-1.0f, body_px * 0.9f));
                 } else if (!r_snap.ok) {
-                    ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.40f, 1.0f), "Game Assets Required");
+                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::danger);
+                    ImGui::TextUnformatted("Game data not found");
+                    ImGui::PopStyleColor();
                     ImGui::Spacing();
-                    if (!r_snap.error_message.empty()) {
-                        ImGui::TextWrapped("%s", r_snap.error_message.c_str());
-                        ImGui::Spacing();
-                    }
-                    ImGui::TextWrapped(
-                        "Upload your legally owned P.T. PS4 package (.pkg) or extracted 'game' folder "
-                        "(containing chunk1.psarc + texture.qar, or pt.dat) using Xbox Device Portal:");
+
+                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::text);
+                    ImGui::TextUnformatted("Looked in:");
+                    ImGui::PopStyleColor();
+                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
+                    ImGui::TextWrapped("  %s", pt::os::PathToUtf8(user_dir).c_str());
+                    ImGui::TextWrapped("  D:\\ .. Z:\\ ,  <drive>\\DevelopmentFiles,  and  <drive>\\PT  (3 levels deep)");
+                    ImGui::PopStyleColor();
                     ImGui::Spacing();
-                    ImGui::TextColored(ImVec4(0.65f, 0.82f, 0.98f, 1.0f),
-                                       "  User Folders -> LocalAppData -> P.T.Xbox -> LocalState");
+
+                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::text);
+                    ImGui::TextUnformatted("A game folder contains these two files:");
+                    ImGui::PopStyleColor();
+                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent);
+                    ImGui::TextWrapped("  chunk1.psarc   +   texture.qar");
+                    ImGui::PopStyleColor();
+                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
+                    ImGui::TextUnformatted("  (or a single pt.dat, or a PS4 .pkg to extract)");
+                    ImGui::PopStyleColor();
                     ImGui::Spacing();
-                    ImGui::TextWrapped("LocalState path: %s", pt::os::PathToUtf8(user_dir).c_str());
+                    ImGui::Separator();
                     ImGui::Spacing();
-                    ImGui::TextColored(ImVec4(0.72f, 0.72f, 0.75f, 1.0f),
-                                       "Scanning automatically...  Press (A) to scan now, or (B) to exit.");
+
+                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
+                    ImGui::TextWrapped("Upload with Xbox Device Portal:  User Folders -> LocalAppData -> P.T.Xbox -> LocalState, "
+                                       "or drop the folder on a USB drive or in D:\\DevelopmentFiles.");
+                    ImGui::PopStyleColor();
+                    ImGui::Spacing();
+                    ImGui::Spacing();
+                }
+
+                // Controller actions. Keyboard equivalents keep desktop/diagnostic runs usable.
+                ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::text);
+                if (ImGui::Button("(A)  Choose Game Folder", ImVec2(content_w * 0.46f, body_px * 2.2f))) {
+                    picker_requested = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("(X)  Rescan USB and DevelopmentFiles", ImVec2(content_w * 0.46f, body_px * 2.2f))) {
+                    manual_rescan = true;
+                }
+                ImGui::Spacing();
+                if (ImGui::Button(worker_done.load(std::memory_order_acquire) ? "(B)  Exit"
+                                                                            : "(B)  Cancel and Exit",
+                                  ImVec2(content_w * 0.46f, body_px * 2.2f))) {
+                    quit_requested = true;
+                }
+                ImGui::PopStyleColor();
+
+                if (!chosen_dir.empty()) {
+                    ImGui::Spacing();
+                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent);
+                    ImGui::TextWrapped("Selected: %s", pt::os::PathToUtf8(chosen_dir).c_str());
+                    ImGui::PopStyleColor();
+                }
+                if (!picker_status.empty()) {
+                    ImGui::Spacing();
+                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
+                    ImGui::TextWrapped("%s", picker_status.c_str());
+                    ImGui::PopStyleColor();
                 }
 
                 ImGui::EndChild();

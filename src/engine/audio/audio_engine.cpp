@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 
 #include "engine/audio/channel_layout.h"
@@ -75,13 +76,20 @@ bool AudioOutput::Open(uint32_t sample_rate, bool surround, RenderFunction rende
         if (probe_channels == 0) break;
 
         const SDL_AudioSpec requested_spec{SDL_AUDIO_F32, static_cast<int>(probe_channels), static_cast<int>(sample_rate)};
+        // Xbox UWP: SDL_OpenAudioDevice can block for seconds inside WinRT audio activation
+        // (ActivateAudioInterfaceAsync), and used to block forever. Time it so a slow or stuck
+        // activation is visible in the log as a duration, not as a mysterious silence.
+        const auto open_started = std::chrono::steady_clock::now();
         const SDL_AudioDeviceID device = SDL_OpenAudioDevice(target, &requested_spec);
+        const double open_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - open_started).count();
         if (!device) {
             last_error = SDL_GetError();
-            LogWarn("audio: {}-channel device open failed (surround requested: {}, preferred channels: {}): {}",
-                    probe_channels, surround, preferred_channels, last_error);
+            LogWarn("audio: {}-channel device open failed after {:.0f} ms (surround requested: {}, preferred channels: {}): {}",
+                    probe_channels, open_ms, surround, preferred_channels, last_error);
             continue;
         }
+        LogInfo("audio: {}-channel device opened in {:.0f} ms", probe_channels, open_ms);
 
         SDL_AudioSpec opened_spec{};
         if (!SDL_GetAudioDeviceFormat(device, &opened_spec, nullptr)) {

@@ -2,6 +2,18 @@
 
 #include <imgui.h>
 
+#ifdef PT_XBOX_UWP
+#include <system_error>
+#include <filesystem>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace pt::ui {
 
 // P.T.'s utilitarian, low-luminance palette: warm paper for reading, oxidized brass
@@ -20,6 +32,42 @@ struct ThemeTokens {
     static inline const ImVec4 accent_hover{0.86f, 0.68f, 0.39f, 1.0f};
     static inline const ImVec4 danger{0.73f, 0.22f, 0.19f, 1.0f};
 };
+
+
+#ifdef PT_XBOX_UWP
+// 10-foot UI: ImGui's default 13 px bitmap font is unreadable on a TV. Load the bundled
+// NotoSans at 30 px for a 1080p target; ImGui scales the atlas with the display, and the
+// pre-game status screen additionally applies SetWindowFontScale for 1440p/4K.
+//
+// Also fixes the "?" glyphs seen in the screenshot: those came from em-dashes and curly
+// quotes that the bitmap font lacks. Loading a real TTF covers them, and the status screen
+// is written with ASCII-only punctuation for text that must survive any font fallback.
+inline void LoadBootstrapFont() {
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.Fonts->Fonts.Size > 0) {
+        return; // already built (a second Init would assert)
+    }
+    // ExecutableDir() is the MSIX install folder on UWP; uwp/CMakeLists.txt stages assets/fonts.
+    wchar_t module[32768]{};
+    ::GetModuleFileNameW(nullptr, module, 32768);
+    const std::filesystem::path base = std::filesystem::path(module).parent_path() / "fonts";
+    const std::filesystem::path latin = base / "NotoSans.ttf";
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(latin, ec)) {
+        ImFontConfig cfg;
+        cfg.OversampleH = 2;
+        cfg.OversampleV = 1;
+        cfg.PixelSnapH = true;
+        // GetGlyphRangesDefault covers Basic+Extended Latin and the typographic punctuation
+        // (em dash, curly quotes) that rendered as '?' with the bitmap font.
+        if (io.Fonts->AddFontFromFileTTF(latin.string().c_str(), 30.0f, &cfg, io.Fonts->GetGlyphRangesDefault()) !=
+            nullptr) {
+            return; // first font becomes the default
+        }
+    }
+    io.Fonts->AddFontDefault(); // last resort; keeps the screen readable at 1x
+}
+#endif
 
 inline void ApplyThemeTokens() {
     ImGui::StyleColorsDark();

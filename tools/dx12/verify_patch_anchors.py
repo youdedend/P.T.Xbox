@@ -26,15 +26,20 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2])
     ap.add_argument("--imgui", type=pathlib.Path, required=True, help="Dear ImGui source tree")
+    ap.add_argument("--sdl", type=pathlib.Path, default=None, help="SDL3 source tree (checks the WASAPI patch)")
     args = ap.parse_args()
 
     backends = args.imgui / "backends"
     failures = 0
 
-    for script, source in (
+    # The SDL audio patch targets a different tree; --sdl is required to verify it.
+    entries = [
         ("patch_imgui_dx12_uwp.py", backends / "imgui_impl_dx12.cpp"),
         ("patch_imgui_sdl3_uwp.py", backends / "imgui_impl_sdl3.cpp"),
-    ):
+    ]
+    if args.sdl is not None:
+        entries.append(("patch_sdl3_uwp_audio.py", args.sdl / "src/audio/wasapi/SDL_wasapi_winrt.cpp"))
+    for script, source in entries:
         module = load(args.repo / "tools" / "dx12" / script, script.replace("-", "_")[:-3])
         if not source.is_file():
             print(f"FAIL {script}: {source} is missing")

@@ -1823,6 +1823,11 @@ bool Renderer::InitD3D12(const RendererSettings& settings) {
 #else
         ImGui::GetIO().IniFilename = "pt_imgui.ini";
 #endif
+#ifdef PT_XBOX_UWP
+        // Load the 10-foot UI font BEFORE the atlas is first built, otherwise ImGui locks in
+        // the 13 px bitmap font and the status screen is unreadable on a TV.
+        ui::LoadBootstrapFont();
+#endif
         ui::ApplyThemeTokens();
 #ifdef PT_XBOX_UWP
         uwp::BootLog("ImGui SDL3 backend initialization enter");

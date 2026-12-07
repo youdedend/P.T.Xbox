@@ -163,3 +163,62 @@ upload ...`). Automatic rescan backs off 3 s → 15 s, and a 20 s heartbeat logs
 Gate B requires — was never searched. It is now probed per drive (before the plain drive roots) for
 both pre-extracted `game` folders and `.pkg` packages; it is the most likely place a package is
 dropped instead of `LocalState`.
+
+## 20. `audio: opening playback` hangs the process (unbounded WinRT WASAPI wait)
+
+**Symptom (verified on Xbox Series S, build `81d4c48`):** after the entire game loaded and
+`run: game loop enter`, the log stopped dead at
+
+```
+audio: playback devices: 'Digital Output (Virtual Audio Device)' (2 ch, system default)
+audio: opening playback (surround requested: false, preferred channels: 2)
+```
+
+No fault, no exception, no further output — the process was alive but wedged.
+
+**Cause.** SDL3's WinRT audio backend activates endpoints with `ActivateAudioInterfaceAsync` and
+then blocks on a semaphore with **no timeout**:
+
+```cpp
+void SDL_WasapiActivationHandler::WaitForCompletion() {
+    SDL_WaitSemaphore(completion_semaphore);   // forever
+}
+handler.Get()->WaitForCompletion();            // called on the management thread
+```
+
+The caller is the `SDLWASAPIMgmt` thread while the game's main thread is blocked inside
+`SDL_OpenAudioDevice()`. On Xbox, `ActivateAudioInterfaceAsync` does not reliably complete for
+playback endpoints, so the callback never fires and *both* threads wait forever. The same
+unbounded wait exists in `SDL_WasapiDeviceEventHandler::WaitForCompletion` (enumeration).
+
+**Fix.** `tools/dx12/patch_sdl3_uwp_audio.py` (applied to the vendored SDL at configure time)
+bounds all three waits: activation 5 s, enumeration 2 s. A timeout makes
+`SDL_OpenAudioDevice()` return 0 with `SDL_SetError`, which the port already handles by logging
+"no playback device, offline rendering only" and continuing without sound. `audio_engine.cpp` now
+also logs how long each device open took, so a near-miss is visible as a duration.
+
+**Rule:** any blocking wait on a console is a hang waiting to happen. Bound it, and make the
+failure path degrade to silence rather than stopping the process.
+
+## 21. Blank 13 px ImGui UI, missing controller input, and a scanner that never looked deep
+
+**Symptom (from the TV screenshot of `81d4c48`):** a tiny 13 px bitmap font with `?` where
+em-dashes should be, one huge empty dark box, no controller buttons, and a 15 s rescan loop that
+never let the user choose a folder. Drives were only probed at their roots.
+
+**Fixes:**
+- **Font:** `ui::LoadBootstrapFont()` loads the bundled `fonts/NotoSans.ttf` at 30 px for a 1080p
+  target *before* the atlas is first built (order matters; afterwards ImGui has already locked in
+  the bitmap font). Falls back to `AddFontDefault()`. All bootstrap text is ASCII-only, so a font
+  fallback can never produce `?` again.
+- **Depth:** `ScanForGameData(depth)` walks LocalState, every drive, and every
+  `<drive>\DevelopmentFiles` up to 3 levels, so `E:\PT`, `E:\XStation\...` and
+  `D:\DevelopmentFiles\<anything>` are found without copying 1.3 GB into `LocalState\game`.
+  `BootstrapGameAssets` falls back to it when the shallow anchors miss.
+- **Persisted choice:** the chosen folder is saved as `game_dir=` in an `[xbox]` section of
+  `pt.ini` (other sections are copied through untouched) and honoured on the next boot.
+- **Menu:** a real 10-foot layout inside the 5% TV safe area with `(A) Choose Game Folder`
+  (WinRT `FolderPicker` via `IInitializeWithWindow` + `IWindowNative` for the HWND),
+  `(X) Rescan USB and DevelopmentFiles`, `(B) Exit`, the exact expected filenames
+  (`chunk1.psarc` + `texture.qar`), and status text. Gamepad buttons and keyboard equivalents both
+  drive it.

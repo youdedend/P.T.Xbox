@@ -76,7 +76,10 @@ jobs:
           # instead of deep inside the Xbox build.
           $imguiDir = Get-ChildItem -Path build-uwp/_deps -Filter "imgui-src" -Directory -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($imguiDir) {
-            Invoke-Step "verify-patch-anchors" { python tools/dx12/verify_patch_anchors.py --imgui $imguiDir.FullName }
+            $sdlDir = Get-ChildItem -Path build-uwp/_deps -Filter "sdl3-src" -Directory -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            $anchorArgs = @("tools/dx12/verify_patch_anchors.py", "--imgui", $imguiDir.FullName)
+            if ($sdlDir) { $anchorArgs += @("--sdl", $sdlDir.FullName) }
+            Invoke-Step "verify-patch-anchors" { python @anchorArgs }
           } else {
             Write-Host "::warning title=verify-patch-anchors::Dear ImGui source tree not found under build-uwp/_deps; skipped"
           }

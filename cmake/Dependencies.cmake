@@ -42,6 +42,8 @@ FetchContent_Declare(lua51 URL https://www.lua.org/ftp/lua-5.1.5.tar.gz
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 if(PT_XBOX_UWP)
+  # The UWP build patches vendored sources at configure time (SDL WASAPI waits, ImGui backends).
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
   # SternXD/SDL3-uwp compiles its WinRT backend with /ZW (C++/CX), which requires /std:c++17 (MSVC D8016 forbids /std:c++20 + /ZW).
   # Disable desktop HIDAPI (which probes cfgmgr32.dll via LoadLibraryA); Xbox controllers use Windows.Gaming.Input (WGI).
   set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
@@ -54,6 +56,19 @@ if(PT_XBOX_UWP)
     "#endif\n        if (!initialized) {\n            return NULL;\n        }"
     _pt_sdl_timer "${_pt_sdl_timer}")
   file(WRITE "${sdl3_SOURCE_DIR}/src/timer/windows/SDL_systimer.c" "${_pt_sdl_timer}")
+  # WASAPI on Xbox UWP: ActivateAudioInterfaceAsync does not always complete for playback
+  # endpoints, and SDL waits on it with no timeout -- on the management thread, while the game
+  # thread is blocked in SDL_OpenAudioDevice(). That wedges the whole process right after
+  # "audio: opening playback". tools/dx12/patch_sdl3_uwp_audio.py bounds those waits so a stuck
+  # activation degrades to silent playback instead of a hang.
+  execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/dx12/patch_sdl3_uwp_audio.py"
+            --input "${sdl3_SOURCE_DIR}/src/audio/wasapi/SDL_wasapi_winrt.cpp"
+            --out "${sdl3_SOURCE_DIR}/src/audio/wasapi/SDL_wasapi_winrt.cpp"
+    RESULT_VARIABLE _pt_sdl_audio_patch_rc)
+  if(NOT _pt_sdl_audio_patch_rc EQUAL 0)
+    message(FATAL_ERROR "Failed to bound the WinRT WASAPI waits in SDL_wasapi_winrt.cpp (rc=${_pt_sdl_audio_patch_rc})")
+  endif()
   file(READ "${sdl3_SOURCE_DIR}/src/joystick/SDL_steam_virtual_gamepad.c" _pt_sdl_steam)
   string(REPLACE "#ifdef SDL_PLATFORM_WIN32\n    WCHAR *wFile = WIN_UTF8ToStringW(file);"
     "#if defined(SDL_PLATFORM_WIN32) && !defined(SDL_PLATFORM_WINRT)\n    WCHAR *wFile = WIN_UTF8ToStringW(file);"
@@ -271,7 +286,6 @@ endif()
 # event pump right after startup. The UWP build compiles a patched copy with a real null
 # check (tools/dx12/patch_imgui_sdl3_uwp.py) and keeps the upstream file for desktop.
 if(PT_XBOX_UWP)
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
   set(_pt_imgui_sdl3_uwp_dir "${CMAKE_BINARY_DIR}/generated/imgui_sdl3_uwp")
   execute_process(
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/dx12/patch_imgui_sdl3_uwp.py"

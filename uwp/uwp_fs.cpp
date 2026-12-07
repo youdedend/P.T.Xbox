@@ -249,6 +249,98 @@ std::vector<std::filesystem::path> ListDirectoryFromApp(const std::filesystem::p
     return entries;
 }
 
+
+// --- Bounded recursive discovery ---------------------------------------------------------
+// Anchors are the roots a dev-mode console actually receives files in. DevelopmentFiles is
+// listed first because Xbox Device Portal drops uploads there.
+namespace {
+
+bool LooksLikeGameDir(const std::filesystem::path& dir) {
+    if (dir.empty() || !DirectoryExistsFromApp(dir)) return false;
+    if (FileExistsFromApp(dir / "pt.dat")) return true;
+    return FileExistsFromApp(dir / "chunk1.psarc") && FileExistsFromApp(dir / "texture.qar");
+}
+
+bool HasPkgHere(const std::filesystem::path& dir) {
+    for (const auto& entry : ListDirectoryFromApp(dir)) {
+        if (ToLowerAscii(PathUtf8(entry.extension())) == ".pkg" && FileExistsFromApp(entry)) return true;
+    }
+    return false;
+}
+
+// Breadth-first, so the shallowest (most likely) layout wins and the search stays cheap.
+void ScanAnchor(const std::filesystem::path& anchor, const std::string& label, int max_depth,
+                const std::atomic<bool>* cancel, std::vector<GameDirCandidate>* out,
+                std::vector<std::filesystem::path>* seen) {
+    if (anchor.empty() || !DirectoryExistsFromApp(anchor)) return;
+    std::vector<std::pair<std::filesystem::path, int>> queue{{anchor, 0}};
+    size_t guard = 0;
+    while (!queue.empty() && guard++ < 4000) {
+        if (cancel && cancel->load(std::memory_order_acquire)) return;
+        const std::filesystem::path dir = queue.front().first;
+        const int depth = queue.front().second;
+        queue.erase(queue.begin());
+
+        bool already_seen = false;
+        for (const auto& visited : *seen) {
+            if (visited == dir) {
+                already_seen = true;
+                break;
+            }
+        }
+        if (already_seen) continue;
+        seen->push_back(dir);
+
+        if (LooksLikeGameDir(dir)) {
+            out->push_back(GameDirCandidate{dir, label, false});
+            BootLog("bootstrap scan: candidate (extracted) " + PathUtf8(dir) + " from " + label);
+            continue;
+        }
+        if (depth < max_depth) {
+            for (const auto& child : ListDirectoryFromApp(dir)) {
+                if (DirectoryExistsFromApp(child)) queue.emplace_back(child, depth + 1);
+            }
+        } else if (depth == 0 && HasPkgHere(dir)) {
+            out->push_back(GameDirCandidate{dir, label, true});
+            BootLog("bootstrap scan: candidate (.pkg) " + PathUtf8(dir) + " from " + label);
+        }
+    }
+}
+
+}  // namespace
+
+std::vector<GameDirCandidate> ScanForGameData(int max_depth, const std::atomic<bool>* cancel) {
+    std::vector<GameDirCandidate> found;
+    std::vector<std::filesystem::path> seen;
+    Step("worker: recursive game-data scan");
+    const std::filesystem::path local_state = LocalStateFolder();
+    const std::filesystem::path installed = InstalledPackageFolder();
+    BootLog("bootstrap scan: recursive scan depth=" + std::to_string(max_depth) + " LocalState=" + PathUtf8(local_state) +
+            " InstalledLocation=" + PathUtf8(installed));
+
+    ScanAnchor(local_state / "game", "LocalState\\game", 0, cancel, &found, &seen);
+    if (!found.empty()) return found;
+    ScanAnchor(installed / "game", "InstalledLocation\\game", 0, cancel, &found, &seen);
+    if (!found.empty()) return found;
+
+    for (wchar_t drive = L'D'; drive <= L'Z'; ++drive) {
+        if (cancel && cancel->load(std::memory_order_acquire)) break;
+        wchar_t root_buf[4] = {drive, L':', L'\\', L'\0'};
+        const std::filesystem::path root(root_buf);
+        if (!DirectoryExistsFromApp(root)) continue;
+        // DevelopmentFiles first: that is where Device Portal puts "Development Files".
+        ScanAnchor(root / "DevelopmentFiles", PathUtf8(root / "DevelopmentFiles"), max_depth, cancel, &found, &seen);
+        ScanAnchor(root, PathUtf8(root), max_depth, cancel, &found, &seen);
+    }
+
+    // A .pkg found anywhere still counts: extraction lands in LocalState\game.
+    if (found.empty()) {
+        ScanAnchor(local_state, "LocalState", 1, cancel, &found, &seen);
+    }
+    BootLog("bootstrap scan: recursive scan found " + std::to_string(found.size()) + " candidate(s)");
+    return found;
+}
+
 BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, const std::atomic<bool>* cancel) {
     // This runs on its own worker thread right after "boot: audio devices": the SEH report's
     // last_step tells this scan apart from the frame loop if the process faults here.
@@ -438,7 +530,50 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
         return res;
     }
 
-    res.error_message = "No P.T. game files or .pkg package found in LocalState or removable USB storage.";
+    // 4. Nothing at the shallow anchors: walk LocalState, every drive, and every
+    //    DevelopmentFiles up to 3 levels. This is what finds E:\PT, E:\XStation\..., or
+    //    D:\DevelopmentFiles\<anything>, so the user never has to copy 1.3 GB into LocalState\game.
+    report("Searching USB drives and DevelopmentFiles...", "up to 3 folders deep");
+    const std::vector<GameDirCandidate> deep = ScanForGameData(3, cancel);
+    if (!deep.empty()) {
+        const GameDirCandidate& best = deep.front();
+        if (!best.has_pkg) {
+            res.ok = true;
+            res.game_dir = best.game_dir;
+            res.source_description = best.source + " (found by deep scan)";
+            return res;
+        }
+        // A .pkg found by the deep scan: extract it like the shallow path does.
+        if (pkg_candidates.empty()) pkg_candidates.push_back(best.game_dir);
+    }
+
+    if (!pkg_candidates.empty()) {
+        Step("worker: PS4 fPKG extraction to LocalState\\game");
+        const std::filesystem::path& pkg_path = pkg_candidates.front();
+        const std::filesystem::path dest_game = local_state / "game";
+        CreateDirectoriesFromApp(dest_game);
+        PkgExtractIo io{};
+        io.open_file = &OpenFileFromApp;
+        io.create_directories = &CreateDirectoriesFromApp;
+        std::string extract_error;
+        const bool ok = ExtractPs4Pkg(
+            pkg_path, dest_game,
+            [&](const PkgExtractProgress& p) {
+                report("Extracting PS4 PKG to internal SSD...",
+                       p.current_file.empty() ? PathUtf8(pkg_path.filename()) : p.current_file, p.bytes_written, p.bytes_total);
+            },
+            extract_error, cancel, &io);
+        if (ok && HasGameFiles(dest_game)) {
+            res.ok = true;
+            res.game_dir = dest_game;
+            res.source_description = "Extracted from " + PathUtf8(pkg_path.filename()) + " (deep scan)";
+            return res;
+        }
+        res.error_message = extract_error.empty() ? "PKG extraction found no chunk1.psarc / texture.qar." : extract_error;
+        return res;
+    }
+
+    res.error_message = "No P.T. game files or .pkg package found in LocalState, USB drives, or DevelopmentFiles.";
     BootLog("bootstrap scan: NOTHING FOUND - waiting for the user to upload game files to LocalState "
             "(LocalState\\game with chunk1.psarc + texture.qar, or a .pkg) or to a USB/DevelopmentFiles drive");
     return res;

@@ -68,6 +68,30 @@ struct BootstrapResult {
     std::string error_message;
 };
 
+// A game-data folder found by a scan, with enough context to show the user where it came from.
+struct GameDirCandidate {
+    std::filesystem::path game_dir;
+    std::string source;      // human readable origin, e.g. "USB E:\PT" or "LocalState\\game"
+    bool has_pkg = false;    // a PS4 .pkg lives here (extraction needed) rather than extracted files
+};
+
+// Breadth-first scan of the places P.T. data actually lands on a dev-mode console, to a bounded
+// depth: LocalState (and LocalState\game), D:\..Z: roots, and every drive's DevelopmentFiles
+// folder (where Xbox Device Portal puts uploads). Reports anchors such as E:\PT, E:\XStation,
+// E:\game, E:\<anything>\<game> so the user never has to copy 1.3 GB into LocalState\game.
+// `max_depth` counts directory levels below each anchor (3 is enough for the usual layouts).
+std::vector<GameDirCandidate> ScanForGameData(int max_depth = 3, const std::atomic<bool>* cancel = nullptr);
+
+// Xbox UWP has no IFileOpenDialog-free folder browser that is reliable on the console, so this
+// uses the WinRT FolderPicker brokered through CoreWindow. Returns an empty path when the user
+// cancels or the picker is unavailable; `error` explains which.
+std::filesystem::path PickGameFolder(std::string* error = nullptr);
+
+// Persist the chosen game folder in pt.ini (key game_dir) so a rescan is not needed on next boot.
+// Returns false if pt.ini could not be written (the run still proceeds with the picked path).
+bool SavePreferredGameDir(const std::filesystem::path& dir);
+std::filesystem::path LoadPreferredGameDir();
+
 // Discovers extracted P.T. game data in LocalState\game or removable USB drives (E:\PT, E:\CUSA01127, E:\, D:\, ...),
 // or extracts a PS4 fPKG (.pkg) from USB/LocalState into LocalState\game using the in-process C++20 extractor.
 // Designed to run on a background worker thread AFTER CoreWindow activation and D3D12 first-frame present.
