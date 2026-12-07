@@ -328,6 +328,13 @@ bool AudioOutput::Poll(uint64_t now_ns) {
     return false;
 }
 
+bool AudioOutput::IsOpen() const {
+#ifdef PT_XBOX_UWP
+    if (xaudio2_ && xaudio2_->IsOpen()) return true;
+#endif
+    return stream_ != nullptr || spatial_ != nullptr;
+}
+
 void AudioOutput::Close() {
 #ifdef PT_XBOX_UWP
     if (xaudio2_) {

@@ -36,12 +36,9 @@ public:
     using ObjectRenderFunction = std::function<void(float* bed, uint32_t frames, AudioObjectMix& mix)>;
     bool Open(uint32_t sample_rate, bool surround, RenderFunction render, ObjectRenderFunction object_render = nullptr);
     void Close();
-    bool IsOpen() const {
-#ifdef PT_XBOX_UWP
-        if (xaudio2_ && xaudio2_->IsOpen()) return true;
-#endif
-        return stream_ != nullptr || spatial_ != nullptr;
-    }
+    // Out of line on UWP: XAudio2Output is only forward declared here, so the header cannot
+    // call xaudio2_->IsOpen() itself.
+    bool IsOpen() const;
     uint32_t Channels() const { return channels_; }
     const std::string& DeviceName() const { return device_name_; }
     OutputPick Pick() const { return pick_; }
