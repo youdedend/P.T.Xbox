@@ -63,8 +63,13 @@ private:
     // endpoints, and this runs on the WASAPI management thread while the main thread
     // waits in SDL_OpenAudioDevice(). An unbounded wait wedges the whole process.
     const bool completed = SDL_WaitSemaphoreTimeout(completion_semaphore, {ACTIVATION_TIMEOUT_MS});
-    SDL_DestroySemaphore(completion_semaphore);
-    completion_semaphore = NULL;
+    if (completed) {{
+        SDL_DestroySemaphore(completion_semaphore);
+        completion_semaphore = NULL;
+    }}
+    // On a timeout the WinRT callback may still fire later on another thread. The semaphore is
+    // deliberately left alive so that late SDL_SignalSemaphore() cannot touch freed memory:
+    // leaking one semaphore per failed activation beats a use-after-free on the console.
     return completed;
 }}
 """
@@ -77,10 +82,12 @@ private:
     handler.Get()->WaitForCompletion();  // block here until we have an answer, so this is synchronous to us after all.
 """
     new2 = f"""    // Bounded wait (see SDL_WasapiActivationHandler::WaitForCompletion): on Xbox the
-    // completion callback can never arrive, and blocking here wedges the process.
+    // completion callback can never arrive, and blocking here wedges the process. On a timeout
+    // the async operation is not finished, so its result must not be read -- bail out and let
+    // the caller fall through to silent playback.
     if (!handler.Get()->WaitForCompletion()) {{
         async->Release();
-        return SDL_SetError("WASAPI audio activation timed out after {ACTIVATION_TIMEOUT_MS} ms; playing without sound");
+        return SDL_SetError("WASAPI audio activation timed out after {ACTIVATION_TIMEOUT_MS} ms; continuing without sound");
     }}
 """
     if old2 not in src:
@@ -103,9 +110,13 @@ private:
         // Bounded for the same reason as the activation handler: a console that never
         // delivers the watcher callback must not wedge initialization. We continue with
         // whatever devices arrived before the deadline.
-        SDL_WaitSemaphoreTimeout(this->completed_semaphore, {ENUMERATION_TIMEOUT_MS});
-        SDL_DestroySemaphore(this->completed_semaphore);
-        this->completed_semaphore = nullptr;
+        const bool completed = SDL_WaitSemaphoreTimeout(this->completed_semaphore, {ENUMERATION_TIMEOUT_MS});
+        if (completed) {{
+            // Same ownership rule as the activation handler: a late watcher callback must not
+            // signal a destroyed semaphore, so only tear it down once the wait really finished.
+            SDL_DestroySemaphore(this->completed_semaphore);
+            this->completed_semaphore = nullptr;
+        }}
     }}
 }}
 """

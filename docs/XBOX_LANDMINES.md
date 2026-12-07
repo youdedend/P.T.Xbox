@@ -197,8 +197,26 @@ bounds all three waits: activation 5 s, enumeration 2 s. A timeout makes
 "no playback device, offline rendering only" and continuing without sound. `audio_engine.cpp` now
 also logs how long each device open took, so a near-miss is visible as a duration.
 
-**Rule:** any blocking wait on a console is a hang waiting to happen. Bound it, and make the
-failure path degrade to silence rather than stopping the process.
+**Bounding the wait is only half the fix.** Two follow-on hazards, both of which turn a hang into
+a crash *or* leave the failure unobservable:
+
+1. **Do not destroy the semaphore on a timeout.** On timeout the WinRT callback is still queued,
+   and `ActivateCompleted` will call `SDL_SignalSemaphore(completion_semaphore)` on another
+   thread. Freeing it in the timeout path is a use-after-free on the console. The patch only
+   destroys and NULLs the semaphore when the wait actually completed; a timed-out handler leaks
+   one semaphore per failed activation, which is the correct trade.
+2. **Do not read the async result after a timeout.** `async->GetActivateResult(...)` on an
+   operation that has not finished reads a half-built client. The patch returns
+   `SDL_SetError(...)` immediately, so `SDL_OpenAudioDevice()` fails and the port falls back to
+   offline rendering.
+
+The failure is also made *visible*: `audio_engine.cpp` logs the open duration, so a near-miss
+appears as a multi-second gap instead of silence. With `surround == false` the probe order is
+`{2, 0, 0}` -- one attempt, so the worst case is a single bounded wait, not a slow cascade.
+
+**Rule:** any blocking wait on a console is a hang waiting to happen. Bound it, make the failure
+path degrade to silence rather than stopping the process, and never free the primitive a late
+callback will signal.
 
 ## 21. Blank 13 px ImGui UI, missing controller input, and a scanner that never looked deep
 
