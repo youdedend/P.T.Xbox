@@ -40,3 +40,18 @@ if(MSVC)
 else()
   target_compile_options(uwp_pkg_extract_test PRIVATE -Wall -Wextra -Werror)
 endif()
+
+# The DXGI adapter accept/skip rule that decided the Xbox Series S startup failure (build 2bcd9bc):
+# pure data on DXGI_ADAPTER_DESC1, so it is proven on the CI host without a GPU or a D3D12 device.
+add_executable(d3d12_adapter_select_test
+  "${PT_REPO_ROOT}/tests/uwp_host/d3d12_adapter_select_test.cpp")
+
+target_include_directories(d3d12_adapter_select_test PRIVATE
+  "${PT_REPO_ROOT}/src")
+
+if(MSVC)
+  target_compile_definitions(d3d12_adapter_select_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  target_compile_options(d3d12_adapter_select_test PRIVATE /W4 /WX /utf-8 /EHsc)
+else()
+  target_compile_options(d3d12_adapter_select_test PRIVATE -Wall -Wextra -Werror)
+endif()

@@ -1,5 +1,7 @@
 #include "engine/render/d3d12/present/d3d12_device.h"
 
+#include "engine/render/d3d12/present/d3d12_adapter_select.h"
+
 #ifdef _WIN32
 
 #include <cstdlib>
@@ -21,6 +23,28 @@ using CreateFactory2 = HRESULT(WINAPI*)(UINT, REFIID, void**);
 std::string HResult(HRESULT hr) {
     return std::format("{:#010x}", static_cast<uint32_t>(hr));
 }
+
+#ifdef PT_XBOX_UWP
+// Every enumerated DXGI adapter and the exact D3D12CreateDevice answer goes to
+// LocalState\pt_boot.log: on Xbox Dev Mode the GPU is an AMD RDNA2 part with
+// DedicatedVideoMemory ~128 MiB and no desktop-only flags, so a rejected adapter
+// must leave a trace instead of just the final "no hardware adapter" line.
+void LogAdapterCandidate(UINT index, const DXGI_ADAPTER_DESC1& d, HRESULT probe_hr, const char* verdict, const char* source) {
+    // std::format does not fix its argument evaluation order, so take the adapter name
+    // as its own statement: GCC/Clang read the arguments right to left and could touch
+    // d after the enclosing ComPtr released the adapter.
+    const std::string name = NarrowText(d.Description);
+    uwp::BootLog(std::format("d3d12 adapter[{}] via {}: \"{}\", vendor={:#06x} device={:#06x} subsys={:#010x} rev={}, "
+                             "dedicated={} MiB, shared={} MiB, system={} MiB, flags={:#x}, luid={:08x}:{:08x}, "
+                             "D3D12CreateDevice(FL 11_0)={}{}",
+                             index, source, name, d.VendorId, d.DeviceId, static_cast<uint32_t>(d.SubSysId),
+                             static_cast<uint32_t>(d.Revision), static_cast<uint64_t>(d.DedicatedVideoMemory) >> 20,
+                             static_cast<uint64_t>(d.SharedSystemMemory) >> 20,
+                             static_cast<uint64_t>(d.DedicatedSystemMemory) >> 20, static_cast<uint32_t>(d.Flags),
+                             static_cast<uint32_t>(d.AdapterLuid.HighPart), static_cast<uint32_t>(d.AdapterLuid.LowPart),
+                             HResult(probe_hr), verdict));
+}
+#endif
 
 const char* DxgiName(HRESULT hr) {
     switch (static_cast<uint32_t>(hr)) {
@@ -140,38 +164,102 @@ bool Device::Create(const DeviceOptions& options, std::string& error) {
         const char* pick = std::getenv("PT_D3D12_ADAPTER");
         const int wanted = pick ? std::atoi(pick) : -1;
         int usable = 0;
-        for (UINT i = 0;; ++i) {
-            ComPtr<IDXGIAdapter1> candidate;
-            hr = factory6 ? factory6->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&candidate))
-                          : factory_->EnumAdapters1(i, &candidate);
-            if (FAILED(hr)) {
-                break;
+        // Pass 1 is the modern GPU-preference order, pass 2 the plain DXGI order. UWP on Xbox
+        // can refuse EnumAdapterByGpuPreference (or answer it with nothing), so the plain
+        // EnumAdapters1 walk always runs as a second chance instead of ending the search.
+        for (int pass = 0; pass < 2 && !adapter_; ++pass) {
+            const bool by_preference = pass == 0 && factory6 != nullptr;
+            const char* source = by_preference ? "EnumAdapterByGpuPreference" : "EnumAdapters1";
+            UINT enumerated = 0;
+            for (UINT i = 0;; ++i) {
+                ComPtr<IDXGIAdapter1> candidate;
+                hr = by_preference ? factory6->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&candidate))
+                                   : factory_->EnumAdapters1(i, &candidate);
+                if (FAILED(hr)) {
+                    break;
+                }
+                ++enumerated;
+                DXGI_ADAPTER_DESC1 d{};
+                candidate->GetDesc1(&d);
+                // ppvDevice == nullptr asks "would a device at this level succeed?" without creating one.
+                const HRESULT probe_hr = create_device(candidate.Get(), options.feature_level, __uuidof(ID3D12Device), nullptr);
+                if (IsSoftwareAdapter(d)) {
+#ifdef PT_XBOX_UWP
+                    LogAdapterCandidate(i, d, probe_hr, ", skipped (software adapter)", source);
+#endif
+                    continue;
+                }
+                if (FAILED(probe_hr)) {
+#ifdef PT_XBOX_UWP
+                    LogAdapterCandidate(i, d, probe_hr, ", skipped (D3D12 device refused at this feature level)", source);
+#endif
+                    continue;
+                }
+                if (wanted < 0 || usable == wanted) {
+#ifdef PT_XBOX_UWP
+                    LogAdapterCandidate(i, d, probe_hr, ", selected", source);
+#endif
+                    adapter_ = candidate;
+                    break;
+                }
+                ++usable;
             }
-            DXGI_ADAPTER_DESC1 d{};
-            candidate->GetDesc1(&d);
-            if ((d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || d.VendorId == 0x1414 ||
-                FAILED(create_device(candidate.Get(), options.feature_level, __uuidof(ID3D12Device), nullptr))) {
-                continue;
-            }
-            if (wanted < 0 || usable == wanted) {
-                adapter_ = candidate;
-                break;
-            }
-            ++usable;
+#ifdef PT_XBOX_UWP
+            // A failing enumeration itself (not just rejected adapters) is the case worth seeing
+            // on Xbox: it is why the plain EnumAdapters1 pass exists.
+            uwp::BootLog(std::format("d3d12: {} enumerated {} adapter(s), ended with {}{}", source, enumerated, HResult(hr),
+                                     adapter_ ? "" : " (no selection)"));
+#endif
+            (void)enumerated;
+            (void)source;
         }
         if (!adapter_) {
-            error = std::format("no hardware adapter has a DirectX 12 device at feature level {:#x}", static_cast<uint32_t>(options.feature_level));
-            Destroy();
-            return false;
+            // Last chance: the device is a per-adapter singleton, so let D3D12 pick the default
+            // adapter (the first one EnumAdapters1 returns) with the same minimum feature level.
+            // This is what the DirectX 12 templates and the Xbox ATG samples do.
+#ifdef PT_XBOX_UWP
+            uwp::BootLog("d3d12: no enumerated adapter passed the D3D12 check; trying D3D12CreateDevice(NULL, default adapter)");
+#endif
+            hr = create_device(nullptr, options.feature_level, IID_PPV_ARGS(&device_));
+#ifdef PT_XBOX_UWP
+            uwp::BootLog(std::format("d3d12: D3D12CreateDevice(NULL)={}", HResult(hr)));
+#endif
+            if (SUCCEEDED(hr)) {
+                ComPtr<IDXGIDevice> game_device;
+                ComPtr<IDXGIAdapter> game_adapter;
+                if (SUCCEEDED(device_.As(&game_device)) && SUCCEEDED(game_device->GetAdapter(&game_adapter)) &&
+                    SUCCEEDED(game_adapter.As(&adapter_))) {
+                    DXGI_ADAPTER_DESC1 d{};
+                    adapter_->GetDesc1(&d);
+                    id = d.AdapterLuid;
+#ifdef PT_XBOX_UWP
+                    LogAdapterCandidate(0, d, hr, ", selected (default adapter)", "D3D12CreateDevice(NULL)");
+#endif
+                } else {
+                    device_.Reset();
+                }
+            }
+            if (!adapter_ || !device_) {
+                device_.Reset();
+                adapter_.Reset();
+                error = std::format("no hardware adapter has a DirectX 12 device at feature level {:#x}", static_cast<uint32_t>(options.feature_level));
+                Destroy();
+                return false;
+            }
+        } else {
+            DXGI_ADAPTER_DESC1 d{};
+            adapter_->GetDesc1(&d);
+            id = d.AdapterLuid;
         }
-        DXGI_ADAPTER_DESC1 d{};
-        adapter_->GetDesc1(&d);
-        id = d.AdapterLuid;
     }
     DXGI_ADAPTER_DESC1 desc{};
     adapter_->GetDesc1(&desc);
     adapter_name_ = NarrowText(desc.Description);
-    hr = create_device(adapter_.Get(), options.feature_level, IID_PPV_ARGS(&device_));
+    if (!device_) {
+        hr = create_device(adapter_.Get(), options.feature_level, IID_PPV_ARGS(&device_));
+    } else {
+        hr = S_OK;
+    }
     if (FAILED(hr)) {
         error = options.feature_level == D3D_FEATURE_LEVEL_12_0
                     ? std::format("{} has no DirectX 12 device at feature level 12_0 ({})", adapter_name_, HResult(hr))

@@ -1667,7 +1667,9 @@ void LogGraphicsAdapters() {
                                               LOWORD(umd.LowPart))
                                 : std::string(),
                     (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ? ", software" : "");
-        microsoft_only = microsoft_only && d.VendorId == 0x1414;
+        // The Basic Render Driver is the exact 0x1414:0x008c pair; a real GPU (the Xbox console
+        // adapter can also report Microsoft's vendor id) must not look like "no driver installed".
+        microsoft_only = microsoft_only && (d.VendorId == 0x1414 && d.DeviceId == 0x8c);
         ++listed;
         adapter->Release();
     }

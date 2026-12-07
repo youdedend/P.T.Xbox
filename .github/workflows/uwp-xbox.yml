@@ -45,6 +45,14 @@ jobs:
         run: |
           python tests/audit_uwp_imports_test.py -v
 
+      - name: Xbox pre-flight audit + readiness scorecard
+        shell: pwsh
+        run: |
+          python scripts/xbox_preflight_audit.py . --scorecard
+          if ($LASTEXITCODE -ne 0) { throw "Xbox pre-flight audit failed ($LASTEXITCODE)" }
+          python scripts/xbox_preflight_audit.py --manifest uwp/Package.appxmanifest
+          if ($LASTEXITCODE -ne 0) { throw "Xbox manifest audit failed ($LASTEXITCODE)" }
+
       - name: Build & run host C++ PS4 fPKG extractor unit tests + host SPIR-V translator
         shell: pwsh
         run: |
@@ -60,6 +68,7 @@ jobs:
           Invoke-Step "cfg-host-tests" { cmake -S tests/uwp_host -B build-host-tests -G "Visual Studio 17 2022" -A x64 }
           Invoke-Step "bld-host-tests" { cmake --build build-host-tests --config Release --parallel }
           Invoke-Step "run-host-tests" { ./build-host-tests/Release/uwp_pkg_extract_test.exe }
+          Invoke-Step "run-adapter-test" { ./build-host-tests/Release/d3d12_adapter_select_test.exe }
           Invoke-Step "cfg-host-dx12"  { cmake -S tools/dx12 -B build-host-dx12 -G "Visual Studio 17 2022" -A x64 }
           Invoke-Step "bld-host-dx12"  { cmake --build build-host-dx12 --config Release --parallel }
 
@@ -206,11 +215,23 @@ jobs:
           }
           Get-ChildItem dist
 
-      - name: Upload signed Xbox Series X|S Dev Mode MSIX & certificate
+      # Sideloading on the console needs exactly two files: the signed MSIX and the certificate
+      # that trusts it. Anything else (logs, PDBs, stage dumps) would only make the ZIP bigger.
+      # GitHub delivers the artifact as one ZIP, so the download is that pair and nothing else.
+      - name: Verify the sideload pair is complete and minimal
+        shell: pwsh
+        run: |
+          $msix = Get-ChildItem dist -Filter *.msix | Select-Object -First 1
+          if (-not $msix) { throw "No signed MSIX in dist" }
+          $cer = Join-Path $msix.DirectoryName "PTPortDev.cer"
+          if (-not (Test-Path $cer)) { throw "PTPortDev.cer missing from dist" }
+          Get-ChildItem dist -File | Format-Table Name, Length
+
+      - name: Upload signed Xbox Series X|S Dev Mode MSIX + certificate
         uses: actions/upload-artifact@v4
         with:
           name: P.T.Xbox-UWP-x64
           path: |
             dist/*.msix
-            dist/*.cer
+            dist/PTPortDev.cer
           if-no-files-found: error

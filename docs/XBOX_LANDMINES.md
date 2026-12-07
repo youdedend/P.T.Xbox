@@ -56,3 +56,23 @@
 13. **Xbox threading & audio timing:** Pin GPU thread to its own core (SMT sibling idle), guest threads at normal priority, GPU/interrupt threads above normal. For guest sleeps ≥ 2 OS ticks, sleep 1 tick early then yield. Queue Windows APC signals to a dispatcher thread instead of spawning threads in APC.
 14. **Precompile ordering & ubershader caps:** Build largest pipelines first (and on idle GPU core) before gameplay; cap ubershader texgen/dual-src/early-depth permutations on Xbox.
 15. **ATRAC9 & storage hygiene:** Pad split ATRAC9 decode buffers with 16 spare bytes; retry transient USB save writes for up to 2s; auto-discover `D:\DevelopmentFiles` in addition to USB.
+
+## 16. Adapter enumeration on the console GPU (`SraKmd_arden` reports 128 MiB, not a desktop GPU)
+
+**Symptom (verified on Xbox Series S, build `2bcd9bc`):** `pt_boot.log` reaches `app.renderer.Init`, then
+`DeviceImpl::Init bridge_.Create failed: no hardware adapter has a DirectX 12 device at feature level 0xb000` after 6 ms.
+
+- The console GPU **does** support D3D12 FL 11_0 (`0xb000`) and SM 6.4; what differs from a desktop card is `DXGI_ADAPTER_DESC1`:
+  `DedicatedVideoMemory` ≈ **128 MiB** (UMA — the real budget is `SharedSystemMemory`, unlocked to 5,120 MiB by
+  `expandedResources`), and no desktop-only features (DXR, SM 6.5+, mesh shaders, enhanced barriers, LogicOp).
+- **Never** filter adapters by `DedicatedVideoMemory`/VRAM minimums, `VendorId == 0x1414`, or desktop capability tiers.
+  Skip only `DXGI_ADAPTER_FLAG_SOFTWARE` and the exact Microsoft Basic Render Driver pair (`0x1414:0x008c`).
+- `EnumAdapterByGpuPreference` is not a reliable oracle under UWP on Xbox: run a plain `CreateDXGIFactory2(0, ...)` +
+  `EnumAdapters1` walk as a **second pass**, then `D3D12CreateDevice(nullptr, ...)` on the default adapter as the last resort
+  (devices are per-adapter singletons, so this cannot double-create).
+- Log **every** enumerated adapter (`idx`, source, `Description`, `VendorId`, `DeviceId`, `SubSysId`, `Revision`,
+  `DedicatedVideoMemory`, `SharedSystemMemory`, `DedicatedSystemMemory`, `Flags`, `LUID`) plus the exact
+  `D3D12CreateDevice` `HRESULT` and verdict (`selected`/`skipped`) into `LocalState\pt_boot.log`. A rejected adapter that leaves
+  no trace costs a full hardware round trip.
+- Keep `D3D_FEATURE_LEVEL_11_0` as the minimum: it is the lowest level `D3D12CreateDevice` accepts and it refuses nothing the
+  console can run (the device keeps the adapter's own highest level; query extras with `CheckFeatureSupport`).
