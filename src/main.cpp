@@ -10106,6 +10106,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     }
     pt::LogExit(result, "normal end");
     pt::uwp::StopNetLogServer();
+    pt::uwp::DeleteFileFromApp(boot_guard_path);
     return result;
 }
 
@@ -11197,6 +11198,5 @@ int main(int argc, char** argv) {
     if (app.update_requested) StartUpdater(app, app.update_language);
     else if (!app.routes.Empty()) StartRouteQueueUpdater(app, app.update_language);
     pt::LogExit(result, "normal end");
-    pt::uwp::DeleteFileFromApp(boot_guard_path);
     return result;
 }
