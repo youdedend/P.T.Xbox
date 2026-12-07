@@ -1,0 +1,11 @@
+name: CI Probe
+on:
+  push:
+    branches: ["arena/42d56354-p-t-xbox"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "actions is alive"
