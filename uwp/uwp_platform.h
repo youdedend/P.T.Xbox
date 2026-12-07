@@ -89,4 +89,15 @@ void BroadcastNetLog(std::string_view line);
 void BootLog(const char* message);
 inline void BootLog(const std::string& message) { BootLog(message.c_str()); }
 
+// Last startup step, as a constant string literal, for the SEH report. Every step is also
+// written to LocalState\pt_boot.log by BootLogStep so a crash after "audio devices" names
+// the phase it happened in even when the failure is outside our own code.
+// Step avoids temporaries on purpose: it takes a literal, keeps only the pointer (no
+// allocation, no copy, no lock) and can be called from any thread, the frame loop, and a
+// faulting process.
+void Step(const char* label) noexcept;
+const char* LastStep() noexcept;
+// Logs "<label> enter" (flushed) and records it as the current step.
+void BootLogStep(const char* label);
+
 } // namespace pt::uwp

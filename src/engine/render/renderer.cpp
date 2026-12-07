@@ -1806,6 +1806,11 @@ bool Renderer::InitD3D12(const RendererSettings& settings) {
         const bool imgui_sdl_ok = ImGui_ImplSDL3_InitForD3D(window_);
 #ifdef PT_XBOX_UWP
         uwp::BootLog(imgui_sdl_ok ? "ImGui SDL3 backend initialization success" : "ImGui SDL3 backend initialization failed");
+        if (!imgui_sdl_ok) {
+            // Without the platform backend, ProcessEvent/NewFrame have no backend data at all.
+            // Fail here with the SDL error in the log instead of drawing into a dead backend.
+            LogError("renderer: ImGui SDL3 backend initialization failed: {}", SDL_GetError());
+        }
         uwp::BootLog("ImGui D3D12 backend/PSO initialization enter");
 #endif
         if (!d3d12_->InitImGui(final_format_)) {

@@ -9887,6 +9887,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     pt::InstallCrashReporting(g_output_dir, PT_BUILD_ID);
     LogGraphicsAdapters();
 
+    pt::uwp::BootLogStep("startup: loading settings (pt.ini)");
     app.settings_path = app.options.settings_path.empty() ? (user_dir / "pt.ini") : app.options.settings_path;
     const bool settings_loaded = pt::LoadAppSettings(app.settings_path, app.settings);
     app.settings.display.rendering_api = std::string(pt::RenderingApiKey(pt::RenderingApi::D3D12));
@@ -9912,10 +9913,15 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     if (safe_mode) {
         pt::LogWarn("uwp: Safe Mode recovery startup: mods, HDR, and optional upscaling are disabled for this run; settings are unchanged");
     }
+    pt::uwp::BootLogStep("startup: applying graphics settings");
     ApplyGraphicsSettings(app);
     app.scene.raytracing = {};
 
+    // Gamepads and audio start here: StartAudioHere logs "boot: audio devices ..." when
+    // SDL_InitSubSystem(SDL_INIT_AUDIO) returns, then the bootstrap loop below begins.
+    pt::uwp::BootLogStep("startup: starting controllers and audio devices");
     pt::devices::Start({.gamepad = true, .audio = true, .background = true, .virtual_only = false});
+    pt::uwp::BootLogStep("startup: game-asset bootstrap loop (ImGui status screen)");
 
     // Phase 3: Locate or extract P.T. game assets on a background worker thread while rendering 60 Hz D3D12 status UI.
     std::filesystem::path game_dir;
@@ -9946,6 +9952,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
 
         std::thread worker = launch_worker();
         auto last_rescan = std::chrono::steady_clock::now();
+        bool first_status_frame = true;
 
         while (!quit_requested) {
             pt::uwp::PumpCoreWindowEvents();
@@ -9988,6 +9995,11 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 }
             }
 
+            if (first_status_frame) {
+                // The first status frame renders the bootstrap window's texture path; a crash
+                // here is ImGui/D3D12, not the asset scan, so it gets its own breadcrumb.
+                pt::uwp::BootLogStep("startup: first bootstrap status frame (BeginFrame + ImGui)");
+            }
             if (app.renderer.BeginFrame(true)) {
                 ImGui_ImplSDL3_NewFrame();
                 ImGui::NewFrame();
@@ -10055,7 +10067,12 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 ImGui::PopStyleColor();
 
                 ImGui::Render();
+                pt::uwp::Step("startup: bootstrap status frame EndFrame (D3D12 present)");
                 app.renderer.EndFrame(true);
+                if (first_status_frame) {
+                    first_status_frame = false;
+                    pt::uwp::BootLogStep("startup: bootstrap status frame presented");
+                }
             } else {
                 SDL_Delay(16);
             }
@@ -10067,6 +10084,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
 
     int result = 0;
     if (!quit_requested && !game_dir.empty()) {
+        pt::uwp::BootLogStep("startup: mounting the game VFS");
         pt::Vfs vfs;
         if (!vfs.Mount(game_dir)) {
             pt::LogError("uwp: failed to mount VFS from {}", pt::os::PathToUtf8(game_dir));
@@ -10081,10 +10099,12 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
             }
 
+            pt::uwp::BootLogStep("startup: textures and scene renderer");
             if (app.textures.Init(app.renderer.Gpu()) && app.scene.Init(app.renderer, app.textures)) {
                 app.textures.SetAnisotropy(AnisotropyFromApp(app.settings));
                 app.vfs = &vfs;
                 app.models = std::make_unique<pt::ModelCache>(vfs, app.scene, app.textures);
+                pt::uwp::BootLogStep("run: game loop");
                 result = RunGame(app, vfs);
                 app.renderer.Gpu().WaitIdle();
                 app.models->Clear();
@@ -10098,6 +10118,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         }
     }
 
+    pt::uwp::BootLogStep("shutdown: renderer and devices");
     app.renderer.Shutdown();
     pt::PresenceStop();
     if (app.window) {
@@ -10124,14 +10145,28 @@ int RunXboxUwpMain(int argc, char** argv) {
 }
 
 int XboxStartupSehFilter(EXCEPTION_POINTERS* info) {
-    char message[160];
-#if defined(_M_X64)
-    const unsigned long long rip = info && info->ContextRecord ? info->ContextRecord->Rip : 0;
-#else
-    const unsigned long long rip = info && info->ExceptionRecord ? reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress) : 0;
-#endif
+    // Everything here must stay allocation-free and SEH-safe: it runs inside an already
+    // faulting process. The RVA turns the address into a PDB lookup, the faulting address
+    // and the read/write flag say what was dereferenced, and the last step breadcrumb
+    // (pt::uwp::LastStep) says which phase was running.
+    char message[512];
     const unsigned long code = info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 0;
-    _snprintf_s(message, sizeof(message), _TRUNCATE, "RunXboxUwpMain SEH exception code=0x%08lx RIP=0x%llx", code, rip);
+    const void* module_base = static_cast<const void*>(GetModuleHandleW(nullptr));
+    const uintptr_t rip = info && info->ContextRecord
+                              ? static_cast<uintptr_t>(info->ContextRecord->Rip)
+                              : (info && info->ExceptionRecord ? reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress) : 0);
+    const uintptr_t rsp = info && info->ContextRecord ? static_cast<uintptr_t>(info->ContextRecord->Rsp) : 0;
+    const uintptr_t module = reinterpret_cast<uintptr_t>(module_base);
+    const unsigned long long rva = module && rip >= module ? static_cast<unsigned long long>(rip - module) : 0ull;
+    const bool address_known = info && info->ExceptionRecord && info->ExceptionRecord->NumberParameters >= 2;
+    const unsigned long access = address_known ? info->ExceptionRecord->ExceptionInformation[0] : 0;
+    const unsigned long long fault_addr = address_known ? static_cast<unsigned long long>(info->ExceptionRecord->ExceptionInformation[1]) : 0ull;
+    const unsigned long long fault_rva = module && fault_addr >= module ? fault_addr - module : 0ull;
+    _snprintf_s(message, sizeof(message), _TRUNCATE,
+                "RunXboxUwpMain SEH exception code=0x%08lx RIP=0x%llx RVA=0x%llx RSP=0x%llx fault_addr=0x%llx fault_rva=0x%llx "
+                "access=%s last_step=\"%s\"",
+                code, static_cast<unsigned long long>(rip), rva, static_cast<unsigned long long>(rsp), fault_addr, fault_rva,
+                address_known ? (access == 0 ? "read" : access == 1 ? "write" : access == 8 ? "execute" : "?") : "?", pt::uwp::LastStep());
     pt::uwp::BootLog(message);
     return EXCEPTION_EXECUTE_HANDLER;
 }

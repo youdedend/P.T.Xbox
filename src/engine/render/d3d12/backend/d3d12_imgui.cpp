@@ -6,6 +6,9 @@
 #include <imgui_impl_dx12.h>
 
 #include "engine/core/log.h"
+#ifdef PT_XBOX_UWP
+#include "uwp/uwp_platform.h"
+#endif
 
 namespace pt::gpu::d3d12 {
 namespace {
@@ -44,10 +47,36 @@ bool DeviceImpl::InitImGui(Format target_format) {
     return true;
 }
 
+#ifdef PT_XBOX_UWP
+// The UWP backend copy (tools/dx12/patch_imgui_dx12_uwp.py) reports which lazy
+// CreateDeviceObjects() step failed, because IM_ASSERT is compiled out in Release and a
+// half-built backend would otherwise null-dereference on the first font-atlas upload.
+// These must stay outside any namespace: extern "C" inside an unnamed namespace would get
+// internal linkage and fail to find the backend's definition.
+// 0 = not made yet, 1 = ready, 2 = failed.
+extern "C" int ImGui_ImplDX12_UwpDeviceObjectsState();
+extern "C" const char* ImGui_ImplDX12_UwpLastFailure();
+extern "C" HRESULT ImGui_ImplDX12_UwpLastFailureHr();
+#endif
+
 void DeviceImpl::ImGuiNewFrame() {
-    if (imgui_) {
-        ImGui_ImplDX12_NewFrame();
+    if (!imgui_) {
+        return;
     }
+    ImGui_ImplDX12_NewFrame();
+#ifdef PT_XBOX_UWP
+    // NewFrame() creates the PSOs, root signatures and the texture-upload command list on
+    // its first call and used to swallow a failure behind a compiled-out IM_ASSERT, leaving
+    // pTexCmdAllocator/pTexCmdList null for the font-atlas upload. Name the failing step in
+    // pt_boot.log once, so the next hardware report says exactly what the console rejected.
+    if (ImGui_ImplDX12_UwpDeviceObjectsState() == 2 && !imgui_device_objects_failure_logged_) {
+        imgui_device_objects_failure_logged_ = true;
+        const char* step = ImGui_ImplDX12_UwpLastFailure();
+        LogError("d3d12 backend: ImGui device objects failed at {} (0x{:08X}): the status screen cannot draw",
+                 step ? step : "an unrecorded step", static_cast<uint32_t>(ImGui_ImplDX12_UwpLastFailureHr()));
+        pt::uwp::BootLogStep("ImGui D3D12 device objects failed");
+    }
+#endif
 }
 
 void DeviceImpl::RenderImGui(gpu::CommandList& list, ImDrawData* data) {

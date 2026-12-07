@@ -76,3 +76,45 @@
   no trace costs a full hardware round trip.
 - Keep `D3D_FEATURE_LEVEL_11_0` as the minimum: it is the lowest level `D3D12CreateDevice` accepts and it refuses nothing the
   console can run (the device keeps the adapter's own highest level; query extras with `CheckFeatureSupport`).
+
+## 17. ImGui's D3D12 backend fails *lazily*, and its asserts are no-ops in Release
+
+**Symptom (verified on Xbox Series S, build `f921ef8`):** `pt_boot.log` ends at
+`boot: audio devices 0.079 s (driver wasapi)`, then `~100 ms` later the app dies with
+`SEH exception code=0xc0000005`, `RIP` inside the module. Audio is *not* the culprit: `devices::Start` is
+synchronous on UWP and the actual playback device is opened much later, on the game loop's
+`audio_device_pending` frame. The crash lands in the **first bootstrap status frame** — the first time
+ImGui and its D3D12 backend actually draw.
+
+Two compounding defects in `imgui_impl_dx12.cpp` (upstream, all versions through 1.92.x):
+
+1. `ImGui_ImplDX12_NewFrame()` calls `ImGui_ImplDX12_CreateDeviceObjects()` on the **first frame**, not at
+   `Init()`. Its factory line is
+   `::CreateDXGIFactory1(IID_PPV_ARGS(&bd->pdxgiFactory)); IM_ASSERT(hr == S_OK);`
+   and the *very next* statement calls `bd->pdxgiFactory->CheckFeatureSupport(...)`. A failed factory is a
+   null dereference (read at a small offset ⇒ `0xC0000005`). Create DXGI factories with
+   `CreateDXGIFactory2(0, ...)` on UWP — that is what the engine's own device code does, and it works.
+2. Every later failure (root signature, PSO, command allocator/list, fence, event) only `IM_ASSERT`s.
+   `IM_ASSERT` compiles to nothing in Release, so `CreateDeviceObjects()` returns `true` with
+   `pTexCmdAllocator`/`pTexCmdList` still **null**. The first font-atlas upload is then
+   `bd->pTexCmdAllocator->Reset()` — another `0xC0000005`, and the one that matches the observed timing.
+
+Fixes applied in `tools/dx12/patch_imgui_dx12_uwp.py` (generates the UWP copy at configure time):
+convert all 13 failure sites to logged `return false`, add `deviceObjectsFailed`, and make
+`RenderDrawData()` a no-op when the backend is half-initialized. `d3d12_imgui.cpp` reads the new
+`ImGui_ImplDX12_UwpDeviceObjectsState()` / `LastFailure()` / `LastFailureHr()` exports and logs the exact
+failing step to `pt_boot.log`.
+
+**General rules:** never treat a third-party backend's `Init()` success as proof that its device objects
+exist when creation is lazy; never rely on `IM_ASSERT` for control flow in a Release Xbox build (it is
+compiled out — a "checked" failure becomes a null dereference); `extern "C"` exports referenced from
+another TU must live **outside** any unnamed namespace or they get internal linkage.
+
+**Related (same class of bug, also patched):** `imgui_impl_sdl3.cpp`'s `ImGui_ImplSDL3_ProcessEvent()`
+asserts `bd != nullptr` and then dereferences `bd->WantUpdateMonitors` / `bd->WantUpdateGamepadsList`
+**before** any real null check. `tools/dx12/patch_imgui_sdl3_uwp.py` turns that into a genuine early
+`return false`; `cmake/Dependencies.cmake` compiles the hardened copy for `PT_XBOX_UWP` only.
+
+**Crash triage:** the SEH filter now logs `RVA = RIP - GetModuleHandleW(nullptr)`, the faulting address,
+and `access=read|write|execute`, plus the `pt::uwp::LastStep()` breadcrumb. With the **separate**
+`P.T.Xbox-UWP-x64-symbols` artifact (PDBs, never inside the sideload ZIP) an RVA maps straight to a line.

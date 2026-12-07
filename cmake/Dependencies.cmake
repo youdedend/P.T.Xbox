@@ -266,6 +266,26 @@ if(NOT PT_XBOX_UWP)
     ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
 endif()
 
+# Xbox UWP: ImGui's SDL3 backend asserts (compiled out in Release) that its platform data
+# exists and then dereferences it; a null there is a 0xC0000005 write at ~0x18 in the
+# event pump right after startup. The UWP build compiles a patched copy with a real null
+# check (tools/dx12/patch_imgui_sdl3_uwp.py) and keeps the upstream file for desktop.
+if(PT_XBOX_UWP)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  set(_pt_imgui_sdl3_uwp_dir "${CMAKE_BINARY_DIR}/generated/imgui_sdl3_uwp")
+  execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/dx12/patch_imgui_sdl3_uwp.py"
+            --input "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
+            --out-dir "${_pt_imgui_sdl3_uwp_dir}"
+    RESULT_VARIABLE _pt_imgui_sdl3_patch_rc)
+  if(NOT _pt_imgui_sdl3_patch_rc EQUAL 0)
+    message(FATAL_ERROR "Failed to generate the AppContainer-hardened imgui_impl_sdl3_uwp.cpp (rc=${_pt_imgui_sdl3_patch_rc})")
+  endif()
+  set(PT_IMGUI_SDL3_SOURCE "${_pt_imgui_sdl3_uwp_dir}/imgui_impl_sdl3_uwp.cpp")
+else()
+  set(PT_IMGUI_SDL3_SOURCE "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp")
+endif()
+
 add_library(pt_thirdparty STATIC
   ${PT_THIRDPARTY_VULKAN_SOURCES}
   ${imgui_SOURCE_DIR}/imgui.cpp
@@ -273,7 +293,7 @@ add_library(pt_thirdparty STATIC
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
   ${imgui_SOURCE_DIR}/imgui_widgets.cpp
   ${imgui_SOURCE_DIR}/imgui_demo.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+  ${PT_IMGUI_SDL3_SOURCE}
   ${LUA51_SOURCES}
   ${ZSTD_SOURCES})
 target_include_directories(pt_thirdparty PUBLIC
@@ -290,7 +310,7 @@ if(NOT PT_XBOX_UWP)
   target_compile_definitions(pt_thirdparty PUBLIC VK_NO_PROTOTYPES IMGUI_IMPL_VULKAN_USE_VOLK)
 else()
   target_compile_definitions(pt_thirdparty PUBLIC VK_NO_PROTOTYPES IMGUI_DISABLE_WIN32_FUNCTIONS)
-  set_source_files_properties(${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+  set_source_files_properties(${PT_IMGUI_SDL3_SOURCE}
     PROPERTIES COMPILE_DEFINITIONS "WINAPI_FAMILY=WINAPI_FAMILY_APP;__WINRT__=1")
   # Pure ISO C Lua 5.1 inside Xbox AppContainer (disables LUA_DL_DLL LoadLibraryA and _popen):
   set_source_files_properties(${LUA51_SOURCES}

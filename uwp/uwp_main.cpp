@@ -17,6 +17,7 @@
 #include <gamingdeviceinformation.h>
 #include <windows.applicationmodel.core.h>
 #include <unknwn.h>
+#include <atomic>
 #include <exception>
 #include <cwchar>
 
@@ -110,6 +111,31 @@ void BootLog(const char* message) {
         BootLogImpl(message);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+}
+
+namespace {
+
+// The last startup step, as a string literal the caller owns (never freed): reading it from
+// the SEH filter must not allocate, lock, or touch anything that may already be corrupted.
+std::atomic<const char*> g_last_step{"(none)"};
+
+} // namespace
+
+void Step(const char* label) noexcept {
+    g_last_step.store(label ? label : "(null)", std::memory_order_relaxed);
+}
+
+const char* LastStep() noexcept {
+    const char* label = g_last_step.load(std::memory_order_relaxed);
+    return label ? label : "(none)";
+}
+
+void BootLogStep(const char* label) {
+    Step(label);
+    if (!label) return;
+    char line[256];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "%s enter", label);
+    BootLog(line);
 }
 
 HdmiDisplayModeInfo GetHdmiDisplayMode() {

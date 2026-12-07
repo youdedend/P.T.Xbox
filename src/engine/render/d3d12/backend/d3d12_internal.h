@@ -476,6 +476,10 @@ private:
     Extent2D swapchain_extent_{};
     uint32_t frame_id_ = 0;
     bool imgui_ = false;
+    // The ImGui D3D12 backend creates its PSOs, root signatures and the texture-upload
+    // command list lazily on the first frame; a failure there must be reported, not
+    // asserted away, or the font-atlas upload dereferences a null command allocator.
+    bool imgui_device_objects_failure_logged_ = false;
     bool gpu_upload_ = false;
     Counters counters_;
     uint64_t counters_start_ns_ = 0;

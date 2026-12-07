@@ -235,3 +235,30 @@ jobs:
             dist/*.msix
             dist/PTPortDev.cer
           if-no-files-found: error
+
+      # Separate artifact, never inside the sideload ZIP: the PDBs turn the RVA our SEH
+      # breadcrumb logs (RIP - module base) into the exact source line on a console crash.
+      # They are useless for playing and would triple the download.
+      - name: Collect PDB symbols for crash triage
+        shell: pwsh
+        run: |
+          $symbols = Join-Path $env:RUNNER_TEMP "uwp-symbols"
+          New-Item -ItemType Directory -Force -Path $symbols | Out-Null
+          Get-ChildItem -Path build-uwp -Recurse -Filter *.pdb -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\CMakeFiles\\' } |
+            ForEach-Object { Copy-Item $_.FullName -Destination $symbols -Force }
+          # package-msix.ps1 runs makeappx from the staged layout; keep any PDB it carried too.
+          Get-ChildItem -Path build-uwp/AppxStage -Recurse -Filter *.pdb -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName -Destination $symbols -Force }
+          Get-ChildItem $symbols -File | Sort-Object Length -Descending | Select-Object -First 15 Name, Length | Format-Table
+          # Make the build id discoverable next to the symbols.
+          if (Test-Path build-uwp/generated/pt_version.h) {
+            Copy-Item build-uwp/generated/pt_version.h (Join-Path $symbols "pt_version.h") -Force
+          }
+
+      - name: Upload PDB symbols (crash triage only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: P.T.Xbox-UWP-x64-symbols
+          path: ${{ runner.temp }}/uwp-symbols
+          if-no-files-found: warn

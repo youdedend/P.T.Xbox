@@ -244,6 +244,9 @@ std::vector<std::filesystem::path> ListDirectoryFromApp(const std::filesystem::p
 }
 
 BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, const std::atomic<bool>* cancel) {
+    // This runs on its own worker thread right after "boot: audio devices": the SEH report's
+    // last_step tells this scan apart from the frame loop if the process faults here.
+    Step("worker: bootstrap asset scan (LocalState/USB)");
     BootstrapResult res{};
     auto report = [&](std::string stage, std::string detail, uint64_t done = 0, uint64_t total = 0) {
         if (on_progress) {
@@ -348,6 +351,7 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
 
     // 3. If a PS4 fPKG (.pkg) was found in LocalState or USB, extract it in-process to LocalState\game.
     if (!pkg_candidates.empty()) {
+        Step("worker: PS4 fPKG extraction to LocalState\\game");
         const std::filesystem::path& pkg_path = pkg_candidates.front();
         const std::filesystem::path dest_game = local_state / "game";
         CreateDirectoriesFromApp(dest_game);
