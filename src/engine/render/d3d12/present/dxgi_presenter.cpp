@@ -85,13 +85,10 @@ bool DxgiPresenter::Create(const SwapchainDesc& desc, std::string& error) {
     HRESULT hr = device_.Factory()->CreateSwapChainForCoreWindow(
         device_.Queue(), reinterpret_cast<IUnknown*>(desc.window), &sc, nullptr, &swapchain1);
     uwp::BootLog(std::format("CreateSwapChainForCoreWindow HRESULT={:#010x}", static_cast<uint32_t>(hr)));
-    if (FAILED(hr) && flags != 0) {
-        flags = 0;
-        sc.Flags = 0;
-        hr = device_.Factory()->CreateSwapChainForCoreWindow(
-            device_.Queue(), reinterpret_cast<IUnknown*>(desc.window), &sc, nullptr, &swapchain1);
-        uwp::BootLog(std::format("CreateSwapChainForCoreWindow retry without tearing HRESULT={:#010x}", static_cast<uint32_t>(hr)));
-    }
+    // No retry-without-tearing path here: flags is const 0 on UWP (tearing is never requested,
+    // see the guard above), so the first create already IS the no-tearing attempt and a retry
+    // would repeat it verbatim. The old "retry without tearing" block assigned to the const
+    // flags and could never run anyway (flags != 0 is compile-time false).
     if (FAILED(hr) || FAILED(swapchain1.As(&swapchain_))) {
         uwp::BootLog(std::format("CreateSwapChainForCoreWindow failed ({:#010x})", static_cast<uint32_t>(hr)).c_str());
         error = std::format("CreateSwapChainForCoreWindow failed ({:#010x})", static_cast<uint32_t>(hr));

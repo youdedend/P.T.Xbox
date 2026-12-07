@@ -9946,6 +9946,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                                  .c_str());
         }
     }
+#endif  // PT_XBOX_UWP: Safe Mode auto-un-latch (marker timestamp read/clear)
     if (std::FILE* marker = pt::uwp::OpenFileFromApp(boot_guard_path, "wb")) {
         char marker_text[96] = {};
         const int marker_len = std::snprintf(marker_text, sizeof(marker_text),
