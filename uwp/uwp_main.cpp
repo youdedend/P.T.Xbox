@@ -26,7 +26,6 @@
 #include <string>
 #include <system_error>
 
-#include "engine/platform/os.h"
 #include "uwp_platform.h"
 
 #pragma comment(lib, "runtimeobject.lib")
@@ -61,6 +60,13 @@ void RegisterSuspendingHandler() {
 std::string PathToUtf8(const std::filesystem::path& path) {
     const auto value = path.u8string();
     return std::string(reinterpret_cast<const char*>(value.data()), value.size());
+}
+
+std::filesystem::path PathFromUtf8(const std::string& value) {
+    std::u8string encoded;
+    encoded.reserve(value.size());
+    for (unsigned char ch : value) encoded.push_back(static_cast<char8_t>(ch));
+    return std::filesystem::path(encoded);
 }
 } // namespace
 
@@ -337,7 +343,7 @@ std::filesystem::path LoadPreferredGameDir() {
                 in_xbox = line.rfind("[xbox]", 0) == 0;
             } else if (in_xbox && line.rfind("game_dir=", 0) == 0) {
                 const std::string value = line.substr(9);
-                if (!value.empty()) return pt::os::PathFromUtf8(value);
+                if (!value.empty()) return PathFromUtf8(value);
             }
             pos = (eol == std::string::npos) ? text.size() : eol + 1;
         }
