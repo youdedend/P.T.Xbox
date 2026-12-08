@@ -236,10 +236,21 @@ jobs:
       - name: Verify the sideload pair is complete and minimal
         shell: pwsh
         run: |
-          $msix = Get-ChildItem dist -Filter *.msix | Select-Object -First 1
-          if (-not $msix) { throw "No signed MSIX in dist" }
+          $msixes = @(Get-ChildItem dist -File -Filter *.msix)
+          if ($msixes.Count -ne 1) { throw "Expected exactly one signed MSIX in dist; found $($msixes.Count)" }
+          $msix = $msixes[0]
           $cer = Join-Path $msix.DirectoryName "PTPortDev.cer"
           if (-not (Test-Path $cer)) { throw "PTPortDev.cer missing from dist" }
+          $files = @(Get-ChildItem dist -Recurse -File)
+          $unexpected = @($files | Where-Object { $_.FullName -ne $msix.FullName -and $_.FullName -ne $cer })
+          if ($unexpected.Count -gt 0) {
+            throw "Sideload payload must contain only the signed MSIX and certificate; unexpected files: $($unexpected.Name -join ', ')"
+          }
+          if ($files.Count -ne 2) { throw "Expected exactly the MSIX + certificate pair in dist; found $($files.Count) files" }
+          if ($files | Where-Object { $_.Extension -match '^\.(pdb|map)$' }) {
+            throw "PDB/MAP symbols must stay out of the sideload ZIP"
+          }
+          Write-Host "Minimal sideload payload: $($msix.Name) + $([System.IO.Path]::GetFileName($cer)) (no PDB/MAP)"
           Get-ChildItem dist -File | Format-Table Name, Length
 
       - name: Upload signed Xbox Series X|S Dev Mode MSIX + certificate
