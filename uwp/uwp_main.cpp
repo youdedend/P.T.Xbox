@@ -17,6 +17,7 @@
 #include <gamingdeviceinformation.h>
 #include <windows.applicationmodel.core.h>
 #include <windows.ui.core.h>
+#include <windows.system.h>
 #include <winternl.h>
 #include <unknwn.h>
 #include <atomic>
@@ -29,6 +30,7 @@
 #include <system_error>
 
 #include "uwp_platform.h"
+#include "engine/core/log.h"
 
 #pragma comment(lib, "runtimeobject.lib")
 
@@ -196,6 +198,7 @@ void BootLogStep(const char* label) {
     char line[256];
     _snprintf_s(line, sizeof(line), _TRUNCATE, "%s enter", label);
     BootLog(line);
+    pt::LogFlush();
 }
 
 HdmiDisplayModeInfo GetHdmiDisplayMode() {
@@ -278,6 +281,20 @@ HdmiDisplayModeInfo GetHdmiDisplayMode() {
     }
 
     return info;
+}
+
+bool QueryAppMemoryUsage(uint64_t* used_bytes, uint64_t* limit_bytes) noexcept {
+    if (!used_bytes || !limit_bytes) return false;
+    try {
+        *used_bytes = static_cast<uint64_t>(Windows::System::MemoryManager::AppMemoryUsage);
+        *limit_bytes = static_cast<uint64_t>(Windows::System::MemoryManager::AppMemoryUsageLimit);
+        return *limit_bytes != 0;
+    } catch (Platform::Exception^) {
+    } catch (...) {
+    }
+    *used_bytes = 0;
+    *limit_bytes = 0;
+    return false;
 }
 
 void* GetCurrentCoreWindowUnknown() {

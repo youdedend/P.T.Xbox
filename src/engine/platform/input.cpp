@@ -740,6 +740,12 @@ void InputDevice::UsePrompts(const PromptStyle& style, uint32_t pad) {
 }
 
 PromptStyle InputDevice::ShownPrompts() const {
+#ifdef PT_XBOX_UWP
+    PromptStyle style;
+    style.device = PromptDevice::Xbox;
+    style.faces = {'A', 'B', 'X', 'Y'};
+    return style;
+#else
     if (settings.prompt_style <= 0 || prompts_.device == PromptDevice::Keyboard) return prompts_;
     PromptStyle style;
     switch (settings.prompt_style) {
@@ -758,6 +764,7 @@ PromptStyle InputDevice::ShownPrompts() const {
             break;
     }
     return style;
+#endif
 }
 
 void InputDevice::Shutdown() {

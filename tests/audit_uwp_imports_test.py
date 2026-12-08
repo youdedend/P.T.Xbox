@@ -172,10 +172,10 @@ class PreflightTearingAndAssetGateTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp:
                 root = pathlib.Path(temp)
                 (root / "tear.cpp").write_text(snippet, encoding="utf-8")
-                errors = mod.audit_sources(root)
+                errors, warnings = mod.audit_sources(root)
                 self.assertTrue(
                     any("Rule 5" in e for e in errors),
-                    msg=f"{snippet!r} was not rejected: {errors}",
+                    msg=f"{snippet!r} was not rejected: errors={errors}, warnings={warnings}",
                 )
 
     def test_tearing_flag_derived_from_tearing_supported_is_allowed(self) -> None:
@@ -189,7 +189,10 @@ class PreflightTearingAndAssetGateTest(unittest.TestCase):
                 "const UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;\n",
                 encoding="utf-8",
             )
-            self.assertEqual(mod.audit_sources(root), [])
+            errors, warnings = mod.audit_sources(root)
+            self.assertEqual(errors, [])
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("Landmine #18", warnings[0])
 
     def test_tearing_supported_is_hard_false_on_uwp(self) -> None:
         # The whole gate rests on this one function: every presenter trusts it.
@@ -214,7 +217,7 @@ class PreflightTearingAndAssetGateTest(unittest.TestCase):
                 "int x = 0;\n",
                 encoding="utf-8",
             )
-            self.assertEqual(mod.audit_sources(root), [])
+            self.assertEqual(mod.audit_sources(root), ([], []))
 
     def test_repo_splash_background_matches_theme(self) -> None:
         mod = self.mod

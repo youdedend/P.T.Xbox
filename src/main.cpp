@@ -46,6 +46,7 @@
 #include <cstdio>
 #include <ctime>
 #include <cstdlib>
+#include <deque>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -860,6 +861,10 @@ struct App {
     bool windows_hdr_switched = false;
     pt::display::Environment display_env;
     std::string steam_deck;
+#ifdef PT_XBOX_UWP
+    std::string xbox_tier = "Xbox Series X|S";
+    std::filesystem::path usb_log_path;
+#endif
     bool display_mode_chosen = false;
     bool microphone_monitor = false;
     std::string audio_output_name;
@@ -876,6 +881,127 @@ struct App {
     std::unique_ptr<pt::xr::Host> xr;
     pt::LiveSplitClient livesplit;
 };
+
+#ifdef PT_XBOX_UWP
+struct XboxFrameTelemetry {
+    using Clock = std::chrono::steady_clock;
+    std::deque<Clock::time_point> presented;
+    Clock::time_point last_present{};
+    double fps = 0.0;
+    double frame_ms = 0.0;
+
+    void Reset() {
+        presented.clear();
+        last_present = {};
+        fps = 0.0;
+        frame_ms = 0.0;
+    }
+
+    void PresentedFrame(Clock::time_point now) {
+        if (last_present.time_since_epoch().count() != 0 && now > last_present) {
+            frame_ms = std::chrono::duration<double, std::milli>(now - last_present).count();
+        }
+        last_present = now;
+        presented.push_back(now);
+        while (presented.size() > 1 && now - presented.front() > std::chrono::seconds(1)) presented.pop_front();
+        if (presented.size() > 1) {
+            const double seconds = std::chrono::duration<double>(now - presented.front()).count();
+            const size_t intervals = presented.size() - 1;
+            if (seconds > 0.0) {
+                fps = static_cast<double>(intervals) / seconds;
+                frame_ms = seconds * 1000.0 / static_cast<double>(intervals);
+            }
+        } else {
+            fps = 0.0;
+        }
+    }
+};
+
+struct XboxTelemetry {
+    XboxFrameTelemetry frames;
+    uint64_t ram_used_bytes = 0;
+    uint64_t ram_limit_bytes = 5120ull * 1024ull * 1024ull;
+    bool ram_available = false;
+    std::chrono::steady_clock::time_point last_ram_sample{};
+
+    void RefreshRam(std::chrono::steady_clock::time_point now) {
+        if (last_ram_sample.time_since_epoch().count() != 0 && now - last_ram_sample < std::chrono::seconds(1)) return;
+        last_ram_sample = now;
+        uint64_t used = 0;
+        uint64_t limit = 0;
+        ram_available = pt::uwp::QueryAppMemoryUsage(&used, &limit);
+        if (ram_available) {
+            ram_used_bytes = used;
+            ram_limit_bytes = limit;
+        } else {
+            ram_used_bytes = 0;
+            ram_limit_bytes = 5120ull * 1024ull * 1024ull;
+        }
+    }
+};
+
+std::pair<uint32_t, uint32_t> XboxRenderResolution(const App& app) {
+    const pt::UpscaleStats& upscale = app.scene.UpscaleStatistics();
+    if (upscale.active && upscale.render.width > 0 && upscale.render.height > 0) {
+        return {upscale.render.width, upscale.render.height};
+    }
+    const VkExtent2D extent = pt::gpu::vk::Native(app.renderer.RenderExtent());
+    if (extent.width > 0 && extent.height > 0) return {extent.width, extent.height};
+    return {app.options.width ? app.options.width : 1920u, app.options.height ? app.options.height : 1080u};
+}
+
+std::string XboxFpsCapLabel(int cap) {
+    if (cap <= 0) return "Unlocked";
+    return std::format("{} FPS", cap);
+}
+
+void DrawXboxTelemetryHud(App& app, XboxTelemetry& telemetry) {
+    if (!app.window || !app.settings.ui.telemetry_hud || !ImGui::GetCurrentContext()) return;
+    telemetry.RefreshRam(std::chrono::steady_clock::now());
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    if (!viewport) return;
+    const float scale = std::clamp(viewport->WorkSize.y / 1080.0f, 1.0f, 2.0f);
+    const float margin_x = viewport->WorkSize.x * pt::ui::ThemeTokens::safe_margin_x;
+    const float margin_y = viewport->WorkSize.y * pt::ui::ThemeTokens::safe_margin_y;
+    const float width = 430.0f * scale;
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - margin_x - width,
+                                   viewport->WorkPos.y + margin_y), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(width, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.86f);
+    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs |
+                                       ImGuiWindowFlags_AlwaysAutoResize;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f * scale, 12.0f * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f * scale);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.025f, 0.03f, 0.04f, 0.94f));
+    ImGui::Begin("##XboxTelemetryHud", nullptr, flags);
+    ImGui::SetWindowFontScale(scale);
+    const auto [render_w, render_h] = XboxRenderResolution(app);
+    const double used_mib = static_cast<double>(telemetry.ram_used_bytes) / (1024.0 * 1024.0);
+    const double limit_mib = static_cast<double>(telemetry.ram_limit_bytes) / (1024.0 * 1024.0);
+    ImGui::TextColored(pt::ui::ThemeTokens::accent, "LIVE TELEMETRY");
+    if (telemetry.frames.fps > 0.0) {
+        ImGui::Text("FPS %.1f   Frame time %.2f ms", telemetry.frames.fps, telemetry.frames.frame_ms);
+    } else {
+        ImGui::Text("FPS --   Frame time %.2f ms", telemetry.frames.frame_ms);
+    }
+    if (telemetry.ram_available) ImGui::Text("RAM %.0f / %.0f MiB", used_mib, limit_mib);
+    else ImGui::Text("RAM unavailable / %.0f MiB", limit_mib);
+    const pt::UpscaleStats& upscale = app.scene.UpscaleStatistics();
+    if (upscale.active && upscale.output.width > 0 && upscale.output.height > 0 &&
+        (upscale.output.width != upscale.render.width || upscale.output.height != upscale.render.height)) {
+        ImGui::Text("Render %u x %u -> %u x %u", render_w, render_h, upscale.output.width, upscale.output.height);
+    } else {
+        ImGui::Text("Render %u x %u", render_w, render_h);
+    }
+    ImGui::Text("VSync %s | FPS cap %s", app.settings.display.vsync ? "On (Present(1, 0))" : "Off (Present(0, 0))",
+                XboxFpsCapLabel(app.settings.display.fps_limit).c_str());
+    ImGui::Text("%s", app.xbox_tier.c_str());
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+}
+#endif
 
 /* the game itself, for the preview captures it starts in the background */
 std::filesystem::path GameExecutable() {
@@ -1755,6 +1881,13 @@ std::filesystem::path StartStreamline(App& app, bool d3d12) {
 
 pt::UpscaleSettings UpscaleFromApp(const pt::AppSettings& s) {
     pt::UpscaleSettings u;
+#ifdef PT_XBOX_UWP
+    (void)s;
+    u.kind = pt::UpscalerKind::Off;
+    u.frame_generation = pt::FrameGenKind::Off;
+    u.ray_reconstruction = false;
+    return u;
+#else
     if (!pt::ParseUpscaler(s.upscaling.upscaler, u.kind) || u.kind == pt::UpscalerKind::Spatial) {
         u.kind = pt::UpscalerKind::Off;
     }
@@ -1775,6 +1908,7 @@ pt::UpscaleSettings UpscaleFromApp(const pt::AppSettings& s) {
         u.ray_reconstruction = std::atoi(env) != 0;
     }
     return u;
+#endif
 }
 
 pt::RayTracingSettings RayTracingFromApp(const pt::AppSettings& s) {
@@ -3001,6 +3135,11 @@ public:
     }
 
     std::vector<pt::game::PcSettingSection> Sections() override {
+#ifdef PT_XBOX_UWP
+        // The console exposes its own display and controller settings, not desktop-only
+        // providers or keyboard rebind pages, even if an old script tries to open one.
+        if (page_ == kUpscalingPage || page_ == kKeyBindingsPage) return {};
+#endif
         if (page_ == kArchivePage) return ArchiveSections();
         if (page_ == kArchiveListPage) return ArchiveListSections();
         if (page_ == kLoopPage) {
@@ -3327,10 +3466,15 @@ public:
                                    dlssg_vsync ? "pc_note_vsync_dlssg"
                                    : metalfx_vsync ? "pc_note_vsync_metalfx"
                                    : s.display.vsync ? "pc_note_vsync_refresh" : "pc_note_vsync_off"));
+#ifdef PT_XBOX_UWP
+        pt::game::PcSettingRow cap = Row(kFpsLimit, "pc_fps_limit", {"pc_unlimited", "30", "60"},
+                                         s.display.fps_limit == 30 ? 1 : s.display.fps_limit == 60 ? 2 : 0, "pc_note_fps_limit");
+#else
         pt::game::PcSettingRow cap = Row(kFpsLimit, "pc_fps_limit", {"pc_unlimited","30","60","90","120","144","165","240","360"}, 0, "pc_note_fps_limit");
         constexpr int fps_caps[] = {0,30,60,90,120,144,165,240,360};
         for (int i=0;i<9;++i) if (fps_caps[i]==s.display.fps_limit) cap.value=i;
         if (s.display.fps_limit>0 && cap.value==0) { cap.values.push_back(std::to_string(s.display.fps_limit)); cap.value=9; }
+#endif
         cap.wrap=false;
         display.rows.push_back(std::move(cap));
         const bool hdr_available = app_.display_hdr != 0 || (s.display.hdr_windows_switch && app_.display_hdr_capable);
@@ -3338,14 +3482,17 @@ public:
                                          hdr_available ? "pc_note_hdr_restart" : "pc_note_hdr_windows_off");
         hdr.enabled = hdr_available;
         display.rows.push_back(std::move(hdr));
+#ifndef PT_XBOX_UWP
         if (app_.display_hdr_capable) {
             display.rows.push_back(Row(kHdrWindowsSwitch, "pc_hdr_windows_switch", OffOn(), s.display.hdr_windows_switch ? 1 : 0, "pc_note_hdr_windows_switch"));
         }
+#endif
         if (s.display.hdr && hdr_available) {
             auto hdr_page = Row(kHdrSettings, "pc_hdr_settings", {"pc_graphics_value"}, 0, "pc_note_hdr_settings");
             hdr_page.link = true;
             display.rows.push_back(std::move(hdr_page));
         }
+#ifndef PT_XBOX_UWP
         if (pt::RenderingApiSelectable()) {
             pt::RenderingApi api = pt::RenderingApi::Vulkan;
             pt::ParseRenderingApi(s.display.rendering_api, api);
@@ -3361,6 +3508,7 @@ public:
             }
             display.rows.push_back(std::move(rendering_api));
         }
+#endif
         if (page_ == kDisplayPage) return {std::move(display)};
 
         const pt::UpscaleSettings& u = app_.scene.upscale;
@@ -3663,6 +3811,7 @@ public:
         }
 
         pt::game::PcSettingSection controls{"pc_section_controls", 0, {}};
+#ifndef PT_XBOX_UWP
         if (input_.Prompts().device == pt::PromptDevice::Keyboard) {
             pt::game::PcSettingRow mouse = Row(kMouse, "pc_mouse", {}, Nearest(kMouseSteps, s.input.mouse_sensitivity), "");
             for (const float step : kMouseSteps) {
@@ -3670,7 +3819,9 @@ public:
             }
             mouse.wrap = false;
             controls.rows.push_back(std::move(mouse));
-        } else {
+        } else
+#endif
+        {
             pt::game::PcSettingRow gamepad = Row(kGamepadSensitivity, "pc_gamepad_sensitivity", {},
                                                   Nearest(kGamepadSensitivitySteps, s.input.gamepad_sensitivity),
                                                   "pc_note_gamepad_sensitivity");
@@ -3682,8 +3833,10 @@ public:
         }
         controls.rows.push_back(Row(kCameraTilt, "pc_camera_tilt", OffOn(), s.camera.roll > 0.5f ? 1 : 0, "pc_note_camera_tilt"));
         controls.rows.push_back(Row(kVibration, "pc_vibration", OffOn(), s.input.rumble ? 1 : 0, ""));
+#ifndef PT_XBOX_UWP
         controls.rows.push_back(Row(kPromptStyle, "pc_prompt_style", {"pc_prompt_auto", "PlayStation", "Xbox", "Nintendo", "Steam"},
                                     std::clamp(s.input.prompt_style, 0, 4), "pc_note_prompt_style"));
+#endif
         controls.rows.push_back(Row(kRumbleProfile, "pc_rumble_profile", {"pc_rumble_original", "pc_rumble_enhanced"},
                                     std::clamp(s.input.rumble_profile, 0, 1), "pc_note_rumble_profile"));
         const int dead_zone_step = Nearest(kDeadZoneSteps, s.input.gamepad_dead_zone);
@@ -3698,11 +3851,13 @@ public:
             crosshair.link = true;
             controls.rows.push_back(std::move(crosshair));
         }
+#ifndef PT_XBOX_UWP
         {
             auto keys_row = Row(kKeyBindings, "pc_key_bindings", {"pc_graphics_value"}, 0, "pc_note_key_bindings");
             keys_row.link = true;
             controls.rows.push_back(std::move(keys_row));
         }
+#endif
         return {std::move(controls)};
     }
 
@@ -3859,7 +4014,11 @@ public:
     }
 
     std::vector<int> Tabs() const {
+#ifdef PT_XBOX_UWP
+        std::vector<int> tabs = {kDisplayPage, kGraphicsPage, kSoundPage, kControlsPage, kAccessibilityPage, kExtrasPage};
+#else
         std::vector<int> tabs = {kDisplayPage, kUpscalingPage, kGraphicsPage, kSoundPage, kControlsPage, kAccessibilityPage, kExtrasPage};
+#endif
         if (app_.mods && !app_.mods->mods.empty()) tabs.push_back(kModsPage);
         return tabs;
     }
@@ -4163,8 +4322,13 @@ public:
             s.vr.turn = std::clamp(value, 0, 1);
             break;
         case kFpsLimit: {
+#ifdef PT_XBOX_UWP
+            constexpr int limits[] = {0, 30, 60};
+            if (value >= 0 && value < 3) s.display.fps_limit = limits[value];
+#else
             constexpr int limits[] = {0,30,60,90,120,144,165,240,360};
             if(value>=0 && value<9) s.display.fps_limit = limits[value];
+#endif
             break;
         }
         case kHdr:
@@ -6628,6 +6792,7 @@ private:
         const int ray_index=g.ray_quality>=4?3:g.ray_quality>=2?2:std::max(g.ray_quality,0);
         auto quality=Row(kRayQuality,"pc_ray_quality",std::move(ray_values),supported?ray_index:std::min(ray_index,2),"pc_note_ray_quality");
         quality.enabled=supported&&(rt_shadows>0||rt_ao||rt_reflections||g.ray_quality>=4);lighting.rows.push_back(std::move(quality));
+#ifndef PT_XBOX_UWP
         if(supported&&(g.ray_quality>=3||rt_shadows>0||rt_ao||rt_reflections||s.ray_tracing.contact_shadows)){
             const auto& u=app_.scene.upscale;
             std::string rr_reason;
@@ -6637,6 +6802,7 @@ private:
                                     fsr?"pc_note_fsr_rr":rr?"pc_note_ray_reconstruction":"pc_note_rr_unavailable");
             reconstruction.enabled=rr;lighting.rows.push_back(std::move(reconstruction));
         }
+#endif
         return {std::move(lighting)};
     }
 
@@ -6746,12 +6912,16 @@ private:
     }
 
     static std::vector<pt::FrameGenKind> FrameGenerators() {
+#ifdef PT_XBOX_UWP
+        return {pt::FrameGenKind::Off};
+#else
         std::vector<pt::FrameGenKind> kinds;
         for (const pt::FrameGenKind kind : {pt::FrameGenKind::Off, pt::FrameGenKind::Fsr, pt::FrameGenKind::Dlss, pt::FrameGenKind::Metalfx,
                                             pt::FrameGenKind::Xess}) {
             if (pt::FrameGenOnPlatform(kind)) kinds.push_back(kind);
         }
         return kinds;
+#endif
     }
     static std::string FrameGenName(pt::FrameGenKind kind) {
         switch (kind) {
@@ -6766,6 +6936,9 @@ private:
     std::vector<pt::UpscalerKind> Upscalers(std::vector<std::string>* notes) const {
         std::vector<pt::UpscalerKind> kinds{pt::UpscalerKind::Off};
         if (notes) notes->assign(1, std::string());
+#ifdef PT_XBOX_UWP
+        return kinds;
+#else
         for (const pt::UpscalerKind kind : {pt::UpscalerKind::Fsr, pt::UpscalerKind::Fsr4, pt::UpscalerKind::Dlss, pt::UpscalerKind::Xess,
                                             pt::UpscalerKind::MetalFx}) {
             if (!pt::UpscalerOnPlatform(kind)) continue;
@@ -6784,6 +6957,7 @@ private:
             }
         }
         return kinds;
+#endif
     }
 
     std::string RenderNote() const {
@@ -7168,8 +7342,21 @@ int RunViewer(App& app, pt::Vfs& vfs) {
     return 0;
 }
 
-int RunGame(App& app, pt::Vfs& vfs) {
+int RunGame(App& app, pt::Vfs& vfs
+#ifdef PT_XBOX_UWP
+            , XboxTelemetry* xbox_telemetry = nullptr
+#endif
+) {
     const Options& options = app.options;
+#ifdef PT_XBOX_UWP
+    XboxTelemetry local_xbox_telemetry;
+    XboxTelemetry& telemetry = xbox_telemetry ? *xbox_telemetry : local_xbox_telemetry;
+    telemetry.frames.Reset();
+    bool xbox_debug_menu = false;
+    bool xbox_debug_chord_was_down = false;
+    bool xbox_debug_was_paused = false;
+    int xbox_debug_selection = 0;
+#endif
     pt::game::Game game(vfs, *app.models);
     pt::game::GameConfig config;
     config.use_save = !options.no_save && !options.headless;
@@ -7481,6 +7668,43 @@ int RunGame(App& app, pt::Vfs& vfs) {
             paused_by_settings = false;
         }
     };
+#ifdef PT_XBOX_UWP
+    const auto save_xbox_settings = [&]() {
+        if (!app.settings_path.empty()) pt::SaveAppSettings(app.settings_path, app.settings);
+    };
+    const auto toggle_xbox_debug_menu = [&]() {
+        xbox_debug_menu = !xbox_debug_menu;
+        pending_input = {};
+        if (xbox_debug_menu) {
+            xbox_debug_was_paused = game.Paused();
+            if (!xbox_debug_was_paused) game.SetPaused(true);
+            xbox_debug_selection = 0;
+            pt::LogInfo("uwp debug menu: opened with LS+RS");
+        } else {
+            if (!xbox_debug_was_paused) game.SetPaused(false);
+            pt::LogInfo("uwp debug menu: closed");
+        }
+    };
+    const auto toggle_xbox_telemetry = [&]() {
+        app.settings.ui.telemetry_hud = !app.settings.ui.telemetry_hud;
+        save_xbox_settings();
+        pt::LogInfo("uwp telemetry HUD: {}", app.settings.ui.telemetry_hud ? "on" : "off");
+    };
+    const auto cycle_xbox_fps_cap = [&]() {
+        app.settings.display.fps_limit = app.settings.display.fps_limit == 0 ? 30
+                                       : app.settings.display.fps_limit == 30 ? 60 : 0;
+        save_xbox_settings();
+        pt::LogInfo("uwp display: FPS cap set to {}", XboxFpsCapLabel(app.settings.display.fps_limit));
+    };
+    const auto toggle_xbox_vsync = [&]() {
+        app.settings.display.vsync = !app.settings.display.vsync;
+        app.options.vsync = app.settings.display.vsync;
+        app.renderer.SetVsync(app.settings.display.vsync);
+        save_xbox_settings();
+        pt::LogInfo("uwp display: VSync {}, Present({}, 0), no ALLOW_TEARING",
+                    app.settings.display.vsync ? "on" : "off", app.settings.display.vsync ? 1 : 0);
+    };
+#endif
     constexpr float kFreecamRange = 15.0f;
     bool freecam = false;
     pt::Camera freecam_camera;
@@ -7826,6 +8050,13 @@ int RunGame(App& app, pt::Vfs& vfs) {
         }
     }
     while (running) {
+#ifdef PT_XBOX_UWP
+        static auto xbox_last_periodic_log_flush = std::chrono::steady_clock::now();
+        if (std::chrono::steady_clock::now() - xbox_last_periodic_log_flush >= std::chrono::seconds(2)) {
+            pt::LogFlush();
+            xbox_last_periodic_log_flush = std::chrono::steady_clock::now();
+        }
+#endif
         if (app.window) {
             const bool focus = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
             const SDL_DisplayID id = SDL_GetDisplayForWindow(app.window);
@@ -8094,6 +8325,11 @@ int RunGame(App& app, pt::Vfs& vfs) {
             }
         }
         float dt = options.display_rate > 0.0f ? 1.0f / options.display_rate : 1.0f / options.tick_rate;
+#ifdef PT_XBOX_UWP
+        const bool xbox_debug_active = xbox_debug_menu;
+#else
+        const bool xbox_debug_active = false;
+#endif
         if (app.window) {
             const uint64_t now = SDL_GetTicksNS();
             dt = std::clamp(static_cast<float>(now - last_ticks) * 1e-9f, 0.0001f, 0.1f);
@@ -8106,8 +8342,8 @@ int RunGame(App& app, pt::Vfs& vfs) {
             tab_was_down = keys[SDL_SCANCODE_TAB];
             const bool photo_pointer = ((photo_mode && photo_overlay) || (theater && (theater->theater->ModelView() || theater->theater->FreeView()))) &&
                                        !(SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_RMASK);
-            const bool want_capture = !show_debug && !show_settings && !(ui_ready && ui.MenuOpen() && !theater) && !photo_pointer && !vr && !lisa_date &&
-                                      !(ui_ready && ui.SurvivalChoosing()) && WindowActive(app.window);
+            const bool want_capture = !show_debug && !show_settings && !xbox_debug_active && !(ui_ready && ui.MenuOpen() && !theater) &&
+                                      !photo_pointer && !vr && !lisa_date && !(ui_ready && ui.SurvivalChoosing()) && WindowActive(app.window);
             if (want_capture != mouse_capture_requested) {
                 mouse_capture_requested = want_capture;
                 if (want_capture) {
@@ -8134,13 +8370,42 @@ int RunGame(App& app, pt::Vfs& vfs) {
                 }
             }
         }
-        const bool keyboard_free = app.window && !show_settings && !(show_debug && ImGui::GetIO().WantCaptureKeyboard);
+        const bool keyboard_free = app.window && !show_settings && !xbox_debug_active && !(show_debug && ImGui::GetIO().WantCaptureKeyboard);
         const bool menu_open = (ui_ready && ui.MenuOpen() && !theater) || lisa_date != nullptr;
         const bool pointer_up = menu_open || (ui_ready && ui.SurvivalChoosing());
         const pt::MouseUse mouse_use = mouse_captured || (!app.window && !pointer_up) ? pt::MouseUse::Look
-                                       : pointer_up && !show_settings                  ? pt::MouseUse::Menu
-                                                                                       : pt::MouseUse::None;
+                                       : pointer_up && !show_settings && !xbox_debug_active ? pt::MouseUse::Menu
+                                                                                           : pt::MouseUse::None;
         pt::InputState polled = pads ? input.Poll(keyboard_free, mouse_use, !show_settings) : pt::InputState{};
+#ifdef PT_XBOX_UWP
+        const uint32_t debug_chord_mask = pt::kRawL3 | pt::kRawR3;
+        const bool debug_chord_down = (polled.raw_held & debug_chord_mask) == debug_chord_mask;
+        bool debug_chord_toggled = false;
+        if (debug_chord_down && !xbox_debug_chord_was_down) {
+            toggle_xbox_debug_menu();
+            debug_chord_toggled = true;
+        }
+        xbox_debug_chord_was_down = debug_chord_down;
+        if (xbox_debug_menu) {
+            if (!debug_chord_toggled) {
+                if (polled.raw_pressed & pt::kRawUp) xbox_debug_selection = (xbox_debug_selection + 3) % 4;
+                if (polled.raw_pressed & pt::kRawDown) xbox_debug_selection = (xbox_debug_selection + 1) % 4;
+                if (polled.raw_pressed & pt::kRawCircle) {
+                    toggle_xbox_debug_menu();
+                } else if (polled.raw_pressed & pt::kRawCross) {
+                    switch (xbox_debug_selection) {
+                    case 0: toggle_xbox_telemetry(); break;
+                    case 1: cycle_xbox_fps_cap(); break;
+                    case 2: toggle_xbox_vsync(); break;
+                    default: toggle_xbox_debug_menu(); break;
+                    }
+                }
+            }
+            polled = {};
+        } else if (debug_chord_toggled) {
+            polled = {};
+        }
+#endif
         pc_settings.CollectGyroCalibration();
         if (app.window) {
             static bool cursor_hidden = false;
@@ -9054,7 +9319,8 @@ int RunGame(App& app, pt::Vfs& vfs) {
 
         if (app.window) {
             ImGuiIO& io = ImGui::GetIO();
-            io.ConfigFlags = show_settings ? io.ConfigFlags | ImGuiConfigFlags_NavEnableGamepad : io.ConfigFlags & ~ImGuiConfigFlags_NavEnableGamepad;
+            io.ConfigFlags = show_settings ? io.ConfigFlags | ImGuiConfigFlags_NavEnableGamepad
+                                           : io.ConfigFlags & ~ImGuiConfigFlags_NavEnableGamepad;
             app.renderer.ImGuiNewFrame();
             ImGui_ImplSDL3_NewFrame();
             ImGui::NewFrame();
@@ -9070,6 +9336,57 @@ int RunGame(App& app, pt::Vfs& vfs) {
             if (show_settings) {
                 DrawSettingsWindow(app, input, sound, game);
             }
+#ifdef PT_XBOX_UWP
+            if (xbox_debug_menu) {
+                const ImGuiViewport* viewport = ImGui::GetMainViewport();
+                const float scale = std::clamp(viewport->WorkSize.y / 1080.0f, 1.0f, 1.6f);
+                ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
+                                               viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
+                                        ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+                ImGui::SetNextWindowSize(ImVec2(620.0f * scale, 470.0f * scale), ImGuiCond_Always);
+                ImGui::SetNextWindowBgAlpha(0.97f);
+                constexpr ImGuiWindowFlags debug_flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
+                                                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+                ImGui::Begin("Xbox Debug Menu  |  LS + RS", nullptr, debug_flags);
+                ImGui::SetWindowFontScale(scale);
+                ImGui::TextColored(pt::ui::ThemeTokens::accent, "%s  /  LIVE DEBUG", app.xbox_tier.c_str());
+                ImGui::Spacing();
+                const std::array<std::string, 4> debug_rows = {
+                    std::format("Telemetry HUD: {}", app.settings.ui.telemetry_hud ? "On" : "Off"),
+                    std::format("FPS cap: {}", XboxFpsCapLabel(app.settings.display.fps_limit)),
+                    std::format("VSync: {}", app.settings.display.vsync ? "On" : "Off"),
+                    "Close Debug Menu"};
+                for (int i = 0; i < static_cast<int>(debug_rows.size()); ++i) {
+                    if (ImGui::Selectable(debug_rows[static_cast<size_t>(i)].c_str(), xbox_debug_selection == i, 0,
+                                          ImVec2(-1.0f, 54.0f * scale))) {
+                        xbox_debug_selection = i;
+                        if (i == 0) toggle_xbox_telemetry();
+                        else if (i == 1) cycle_xbox_fps_cap();
+                        else if (i == 2) toggle_xbox_vsync();
+                        else toggle_xbox_debug_menu();
+                    }
+                }
+                ImGui::Spacing();
+                telemetry.RefreshRam(std::chrono::steady_clock::now());
+                if (telemetry.frames.fps > 0.0)
+                    ImGui::Text("FPS %.1f  |  Frame time %.2f ms", telemetry.frames.fps, telemetry.frames.frame_ms);
+                if (telemetry.ram_available)
+                    ImGui::Text("App memory %.0f / %.0f MiB", static_cast<double>(telemetry.ram_used_bytes) / (1024.0 * 1024.0),
+                                static_cast<double>(telemetry.ram_limit_bytes) / (1024.0 * 1024.0));
+                ImGui::Text("VSync %s  |  Present(%d, 0), no ALLOW_TEARING", app.settings.display.vsync ? "On" : "Off",
+                            app.settings.display.vsync ? 1 : 0);
+                pt::ui::PushXboxMonoFont();
+                if (!g_log_path.empty()) ImGui::TextWrapped("Log: %s", pt::os::PathToUtf8(g_log_path).c_str());
+                if (!app.usb_log_path.empty()) ImGui::TextWrapped("USB: %s", pt::os::PathToUtf8(app.usb_log_path).c_str());
+                pt::ui::PopXboxMonoFont();
+                ImGui::TextDisabled("D-pad: choose  |  A: change  |  B or LS + RS: close");
+                ImGui::End();
+            }
+            if (app.settings.ui.telemetry_hud && !xbox_debug_menu && !show_debug && !show_settings && !menu_open &&
+                !(ui_ready && ui.SurvivalChoosing()) && !game.Paused() && !photo_mode && !theater && !lisa_date) {
+                DrawXboxTelemetryHud(app, telemetry);
+            }
+#endif
             ImGui::Render();
         }
         VkExtent2D base_render_extent{};
@@ -9419,6 +9736,9 @@ int RunGame(App& app, pt::Vfs& vfs) {
             last_render_frame = frame;
             const auto part_t5 = std::chrono::steady_clock::now();
             app.renderer.EndFrame(app.window != nullptr);
+#ifdef PT_XBOX_UWP
+            if (app.window) telemetry.frames.PresentedFrame(std::chrono::steady_clock::now());
+#endif
             if (!first_frame_shown) {
                 first_frame_shown = true;
                 pt::boot::Phase("first frame", ui_ready && ui.ShaderScreenShown()     ? "the shader preparation screen"
@@ -9829,8 +10149,10 @@ extern "C" void pt_xbox_on_suspending() noexcept {
         std::lock_guard lock(g_xbox_lifecycle_mutex);
         if (g_xbox_lifecycle_renderer) g_xbox_lifecycle_renderer->TrimForSuspend();
         pt::uwp::BootLog("PLM suspend: XAudio2 stopped and D3D12/DXGI Trim requested");
+        pt::LogFlush();
     } catch (...) {
         pt::uwp::BootLog("PLM suspend: lifecycle trim callback failed");
+        pt::LogFlush();
     }
 }
 
@@ -9838,8 +10160,10 @@ extern "C" void pt_xbox_on_resuming() noexcept {
     try {
         pt::audio::ResumeXboxAudio();
         pt::uwp::BootLog("PLM resume: XAudio2 engine restart requested");
+        pt::LogFlush();
     } catch (...) {
         pt::uwp::BootLog("PLM resume: audio restart callback failed");
+        pt::LogFlush();
     }
 }
 
@@ -9928,6 +10252,13 @@ bool XboxHasGameData(const std::filesystem::path& dir) {
 std::string XboxStorageSize(uint64_t bytes) {
     if (bytes >= 1024ull * 1024ull * 1024ull) return std::format("{:.1f} GiB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
     return std::format("{:.0f} MiB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+}
+
+bool IsXboxRemovablePath(const std::filesystem::path& path) {
+    const std::wstring root = path.root_name().wstring();
+    if (root.size() < 2 || root[1] != L':') return false;
+    const wchar_t drive = root[0] >= L'a' && root[0] <= L'z' ? root[0] - (L'a' - L'A') : root[0];
+    return drive >= L'D' && drive <= L'Z';
 }
 
 void RefreshXboxFolderBrowser(XboxFolderBrowser& browser) {
@@ -10047,11 +10378,29 @@ int NextXboxSetupPage(int current, int direction) {
 int RunXboxUwpMainImpl(int argc, char** argv) {
     pt::uwp::BootLog("pt_xbox_main enter / RunXboxUwpMain enter");
     const auto boot_t0 = std::chrono::steady_clock::now();
-    pt::IoSetMainThread();
 
+    // Open the primary LocalState log on the first startup path, before options, SDL, renderer
+    // setup, settings, or the asset scan can fail. OpenFileFromApp grants read/write/delete sharing.
+    const std::filesystem::path user_dir = pt::uwp::LocalStateFolder();
+    pt::uwp::CreateDirectoriesFromApp(user_dir);
+    const std::filesystem::path log_path = user_dir / "pt.log";
+    if (pt::uwp::FileExistsFromApp(log_path)) {
+        pt::uwp::CopyFileFromApp(log_path, user_dir / "pt-previous.log");
+    }
+    g_output_dir = user_dir;
+    g_log_path = log_path;
+    pt::LogSetFile(log_path, PT_BUILD_ID);
+    pt::SetBootLogMirror(true);
+    pt::uwp::BootLog("primary pt.log opened at startup with read/write/delete sharing; warning/error mirror enabled");
+    pt::LogInfo("uwp: primary log opened at {} (build {})", pt::os::PathToUtf8(log_path), PT_BUILD_ID);
+
+    pt::IoSetMainThread();
     auto app_ptr = std::make_unique<App>();
     App& app = *app_ptr;
     app.options = ParseOptions(argc, argv);
+    if (!app.options.log_path.empty() && app.options.log_path != log_path) {
+        pt::LogWarn("uwp: ignoring --log {}; the primary Xbox log always remains in LocalState", pt::os::PathToUtf8(app.options.log_path));
+    }
 
     // Phase 1 (<225 ms PLM watchdog budget): bring up SDL3 CoreWindow, D3D12 swapchain, and Frame 0 Present
     // BEFORE any LocalState / VFS / fPKG / TCP network I/O.
@@ -10077,6 +10426,9 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     pt::uwp::BootLog("GetHdmiDisplayMode enter");
     const pt::uwp::HdmiDisplayModeInfo hdmi = pt::uwp::GetHdmiDisplayMode();
     pt::uwp::BootLog("GetHdmiDisplayMode returned");
+    app.xbox_tier = !hdmi.device_name.empty() ? hdmi.device_name : (hdmi.is_xbox_series_s ? "Xbox Series S" : "Xbox Series X|S");
+    pt::LogInfo("uwp hardware tier: {} (Series S {}, Series X {})", app.xbox_tier,
+                hdmi.is_xbox_series_s ? "yes" : "no", hdmi.is_xbox_series_x ? "yes" : "no");
     const int init_w = hdmi.width > 0 ? static_cast<int>(hdmi.width) : 1920;
     const int init_h = hdmi.height > 0 ? static_cast<int>(hdmi.height) : 1080;
 
@@ -10103,10 +10455,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         return 1;
     }
     pt::uwp::BootLog("GetCurrentCoreWindowUnknown returned non-null");
-    const std::filesystem::path early_log_path = pt::uwp::LocalStateFolder() / "pt.log";
-    pt::LogSetFile(early_log_path);
-    pt::SetBootLogMirror(true);
-    pt::uwp::BootLog("Phase 1 pt.log opened; warning/error mirror enabled");
+    pt::uwp::BootLog("Phase 1: continuing with the primary pt.log opened before SDL_Init");
     SDL_ShowWindow(app.window);
     pt::uwp::PumpCoreWindowEvents();
     pt_xbox_register_back_requested();
@@ -10167,8 +10516,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     }
     const double frame0_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - boot_t0).count();
 
-    // Phase 2: Initialize LocalState logging, LAN TCP log streaming, settings, and input/audio devices.
-    const std::filesystem::path user_dir = UserDataDir();
+    // Phase 2: Initialize LAN TCP log streaming, settings, and input/audio devices.
     pt::uwp::CreateDirectoriesFromApp(user_dir);
     uint64_t local_state_free_bytes = 0;
     uint64_t local_state_total_bytes = 0;
@@ -10230,14 +10578,6 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         pt::uwp::BootLog("Safe Mode enabled: previous startup did not reach clean shutdown");
         app.options.no_mods = true;
     }
-    const std::filesystem::path log_path = app.options.log_path.empty() ? (user_dir / "pt.log") : app.options.log_path;
-    if (pt::uwp::FileExistsFromApp(log_path)) {
-        pt::uwp::CopyFileFromApp(log_path, log_path.parent_path() / "pt-previous.log");
-    }
-    g_output_dir = log_path.parent_path();
-    g_log_path = log_path;
-    pt::LogSetFile(log_path);
-
     uint16_t net_log_port = 0;
     const bool net_log_ok = pt::uwp::StartNetLogServer(&net_log_port);
 
@@ -10263,6 +10603,21 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         app.settings.display.hdr = hdmi.hdr_active;
         pt::SaveAppSettings(app.settings_path, app.settings);
     }
+    if (app.settings.display.fps_limit != 0 && app.settings.display.fps_limit != 30 && app.settings.display.fps_limit != 60) {
+        pt::LogWarn("uwp settings: stored FPS cap {} is not supported on Xbox; using 60 FPS", app.settings.display.fps_limit);
+        app.settings.display.fps_limit = 60;
+        pt::SaveAppSettings(app.settings_path, app.settings);
+    }
+    app.settings.upscaling.upscaler = "off";
+    app.settings.upscaling.frame_generation = "off";
+    app.settings.upscaling.ray_reconstruction = false;
+    app.settings.upscaling.neural_rendering = "off";
+    app.settings.input.prompt_style = 0;
+    app.xbox_tier = !hdmi.device_name.empty() ? hdmi.device_name : app.xbox_tier;
+    pt::LogInfo("uwp boot defaults: settings {}, VSync {}, FPS cap {}, telemetry HUD {}, Xbox glyph prompts, initial destination Launcher Home, "
+                "quick boot disabled, PC upscalers/frame generation/ray regeneration disabled",
+                settings_loaded ? "loaded" : "created", app.settings.display.vsync ? "on" : "off",
+                XboxFpsCapLabel(app.settings.display.fps_limit), app.settings.ui.telemetry_hud ? "on" : "off");
     app.options.width = static_cast<uint32_t>(init_w);
     app.options.height = static_cast<uint32_t>(init_h);
     app.options.vsync = app.settings.display.vsync;
@@ -10290,16 +10645,21 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     // Phase 3: Locate or extract P.T. game assets on a background worker thread while rendering 60 Hz D3D12 status UI.
     std::filesystem::path game_dir;
     bool quit_requested = false;
+    bool play_requested = false;
+    XboxTelemetry telemetry;
     {
         std::mutex progress_mu;
         pt::uwp::BootstrapProgress progress{"Checking game files...", "", 0, 0};
         pt::uwp::BootstrapResult boot_res{};
         std::atomic<bool> worker_done{false};
         std::atomic<bool> cancel_worker{false};
+        bool worker_result_consumed = false;
+        bool assets_ready = false;
 
         auto launch_worker = [&]() {
             cancel_worker.store(false, std::memory_order_release);
             worker_done.store(false, std::memory_order_release);
+            worker_result_consumed = false;
             return std::thread([&]() {
                 pt::uwp::BootstrapResult r = pt::uwp::BootstrapGameAssets(
                     [&](const pt::uwp::BootstrapProgress& p) {
@@ -10325,16 +10685,36 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         XboxSetupInputLatch setup_input;
         int home_selection = 0;
         int settings_selection = 0;
+        int debug_selection = 0;
         bool manual_rescan = false;
         bool rescan_pending = false;
         std::filesystem::path chosen_dir;
         std::string setup_status;
         std::optional<std::filesystem::path> pending_folder;
 
+        const auto set_usb_log_mirror = [&](const std::filesystem::path& folder) {
+            if (IsXboxRemovablePath(folder)) {
+                const std::filesystem::path mirror = folder / "pt.log";
+                if (pt::LogSetMirrorFile(mirror, PT_BUILD_ID)) {
+                    app.usb_log_path = mirror;
+                    pt::LogInfo("uwp: USB log mirror active at {}", pt::os::PathToUtf8(mirror));
+                    pt::uwp::BootLog("USB pt.log mirror opened for the active removable game folder");
+                } else {
+                    app.usb_log_path.clear();
+                    pt::LogWarn("uwp: could not open the USB log mirror at {}", pt::os::PathToUtf8(mirror));
+                }
+            } else {
+                pt::LogSetMirrorFile({}, PT_BUILD_ID);
+                app.usb_log_path.clear();
+            }
+        };
+
         if (const std::filesystem::path preferred = pt::uwp::LoadPreferredGameDir(); !preferred.empty()) {
-            if (pt::uwp::DirectoryExistsFromApp(preferred)) {
-                chosen_dir = preferred;
-                setup_status = "Using the folder saved last time.";
+            if (pt::uwp::DirectoryExistsFromApp(preferred) && XboxHasGameData(preferred)) {
+                chosen_dir = game_dir = preferred;
+                assets_ready = true;
+                set_usb_log_mirror(preferred);
+                setup_status = "Using the folder saved last time. Press A on Play P.T. when ready.";
                 pt::uwp::BootLog("bootstrap: using saved game folder " + pt::os::PathToUtf8(preferred));
             } else {
                 pt::uwp::BootLog("bootstrap: saved game folder is gone: " + pt::os::PathToUtf8(preferred));
@@ -10354,7 +10734,10 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
             set_page(XboxSetupPage::Browser);
         };
         const auto finalize_folder = [&](const std::filesystem::path& selected) {
-            chosen_dir = selected;
+            chosen_dir = game_dir = selected;
+            assets_ready = true;
+            set_usb_log_mirror(selected);
+            worker_result_consumed = false;
             const bool saved = pt::uwp::SavePreferredGameDir(selected);
             pt::uwp::BootstrapResult selected_result{};
             selected_result.ok = true;
@@ -10369,7 +10752,8 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
             }
             cancel_worker.store(false, std::memory_order_release);
             worker_done.store(true, std::memory_order_release);
-            setup_status = saved ? "Folder saved. Starting P.T. game data..." : "Folder is ready, but its preference could not be saved.";
+            setup_status = saved ? "Folder saved. Press A on Play P.T. to start." : "Folder is ready, but its preference could not be saved. Press A on Play P.T. to start.";
+            home_selection = 0;
             set_page(XboxSetupPage::Home);
             pt::uwp::BootLog("bootstrap: selected game folder " + pt::os::PathToUtf8(selected));
         };
@@ -10410,12 +10794,30 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
             const int next = NextXboxSetupPage(page_index(), direction);
             set_page(next == 0 ? XboxSetupPage::Home : next == 1 ? XboxSetupPage::Settings : XboxSetupPage::Diagnostics);
         };
+        const auto play_pt = [&]() {
+            const std::filesystem::path candidate = !game_dir.empty() ? game_dir : chosen_dir;
+            if (candidate.empty() || !pt::uwp::DirectoryExistsFromApp(candidate) || !XboxHasGameData(candidate)) {
+                game_dir.clear();
+                assets_ready = false;
+                setup_status = "P.T. game data is not available. Browse storage or rescan to find it.";
+                manual_rescan = true;
+                return;
+            }
+            game_dir = chosen_dir = candidate;
+            assets_ready = true;
+            set_usb_log_mirror(game_dir);
+            play_requested = true;
+            setup_status = "Starting P.T....";
+            pt::LogInfo("uwp: player chose Play P.T. from launcher home; game data {}", pt::os::PathToUtf8(game_dir));
+            pt::uwp::BootLogStep("launcher: Play P.T. selected; entering in-game boot path");
+        };
         const auto activate_home = [&]() {
             switch (home_selection) {
-            case 0: open_browser(); break;
-            case 1: manual_rescan = true; break;
-            case 2: set_page(XboxSetupPage::Settings); break;
-            case 3: set_page(XboxSetupPage::Diagnostics); break;
+            case 0: play_pt(); break;
+            case 1: open_browser(); break;
+            case 2: manual_rescan = true; break;
+            case 3: set_page(XboxSetupPage::Settings); break;
+            case 4: set_page(XboxSetupPage::Diagnostics); break;
             default: quit_requested = true; break;
             }
         };
@@ -10428,7 +10830,13 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 app.settings.display.vsync = !app.settings.display.vsync;
                 app.options.vsync = app.settings.display.vsync;
                 app.renderer.SetVsync(app.settings.display.vsync);
+                pt::LogInfo("uwp display: VSync {}, Present({}, 0), no ALLOW_TEARING",
+                            app.settings.display.vsync ? "on" : "off", app.settings.display.vsync ? 1 : 0);
             } else if (index == 1) {
+                app.settings.display.fps_limit = app.settings.display.fps_limit == 0 ? 30
+                                               : app.settings.display.fps_limit == 30 ? 60 : 0;
+                pt::LogInfo("uwp display: launcher/game FPS cap set to {}", XboxFpsCapLabel(app.settings.display.fps_limit));
+            } else if (index == 2) {
                 if (safe_mode) {
                     setup_status = "HDR stays off during Safe Mode recovery; the saved preference is unchanged.";
                     return;
@@ -10439,13 +10847,21 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 }
                 app.settings.display.hdr = !app.settings.display.hdr;
                 app.renderer.SetHdr(app.settings.display.hdr && hdmi.hdr_active);
-            } else if (index == 2) {
+            } else if (index == 3) {
                 app.settings.input.rumble = !app.settings.input.rumble;
+            } else if (index == 4) {
+                app.settings.ui.telemetry_hud = !app.settings.ui.telemetry_hud;
             }
             save_setting();
         };
 
-        while (!quit_requested) {
+        auto last_periodic_log_flush = std::chrono::steady_clock::now();
+        while (!quit_requested && !play_requested) {
+            const auto loop_now = std::chrono::steady_clock::now();
+            if (loop_now - last_periodic_log_flush >= std::chrono::seconds(2)) {
+                pt::LogFlush();
+                last_periodic_log_flush = loop_now;
+            }
             pt::uwp::PumpCoreWindowEvents();
             SDL_Event ev{};
             while (SDL_PollEvent(&ev)) {
@@ -10476,8 +10892,9 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         }
                     } else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
                         const int direction = button == SDL_GAMEPAD_BUTTON_DPAD_UP ? -1 : 1;
-                        if (page == XboxSetupPage::Home) MoveXboxSelection(home_selection, 5, direction);
-                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 3, direction);
+                        if (page == XboxSetupPage::Home) MoveXboxSelection(home_selection, 6, direction);
+                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 5, direction);
+                        else if (page == XboxSetupPage::Diagnostics) MoveXboxSelection(debug_selection, 1, direction);
                     } else if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
                         change_page(-1);
                     } else if (button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
@@ -10485,6 +10902,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     } else if (button == SDL_GAMEPAD_BUTTON_SOUTH) {
                         if (page == XboxSetupPage::Home) activate_home();
                         else if (page == XboxSetupPage::Settings) toggle_setting(settings_selection);
+                        else if (page == XboxSetupPage::Diagnostics) toggle_setting(4);
                     } else if (button == SDL_GAMEPAD_BUTTON_WEST) {
                         if (page == XboxSetupPage::Home) manual_rescan = true;
                         else if (page == XboxSetupPage::Diagnostics) pt::uwp::BootLog("diagnostics: refresh requested");
@@ -10515,13 +10933,15 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         }
                     } else if (key == SDLK_UP || key == SDLK_DOWN) {
                         const int direction = key == SDLK_UP ? -1 : 1;
-                        if (page == XboxSetupPage::Home) MoveXboxSelection(home_selection, 5, direction);
-                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 3, direction);
+                        if (page == XboxSetupPage::Home) MoveXboxSelection(home_selection, 6, direction);
+                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 5, direction);
+                        else if (page == XboxSetupPage::Diagnostics) MoveXboxSelection(debug_selection, 1, direction);
                     } else if (key == SDLK_TAB) {
                         change_page((ev.key.mod & SDL_KMOD_SHIFT) != 0 ? -1 : 1);
                     } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) {
                         if (page == XboxSetupPage::Home) activate_home();
                         else if (page == XboxSetupPage::Settings) toggle_setting(settings_selection);
+                        else if (page == XboxSetupPage::Diagnostics) toggle_setting(4);
                     } else if (key == SDLK_R) {
                         if (page == XboxSetupPage::Home) manual_rescan = true;
                         else if (page == XboxSetupPage::Diagnostics) pt::uwp::BootLog("diagnostics: refresh requested");
@@ -10553,26 +10973,32 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 }
             }
 
-            if (worker_done.load(std::memory_order_acquire)) {
+            if (worker_done.load(std::memory_order_acquire) && !worker_result_consumed) {
                 if (worker.joinable()) worker.join();
+                worker_result_consumed = true;
                 pt::uwp::BootstrapResult snap;
                 {
                     std::lock_guard<std::mutex> lk(progress_mu);
                     snap = boot_res;
                 }
                 if (snap.ok && !snap.game_dir.empty()) {
-                    game_dir = snap.game_dir;
+                    game_dir = chosen_dir = snap.game_dir;
+                    assets_ready = true;
+                    set_usb_log_mirror(game_dir);
                     if (pt::uwp::LoadPreferredGameDir() != game_dir) pt::uwp::SavePreferredGameDir(game_dir);
+                    setup_status = "Game data ready from " + snap.source_description + ". Press A on Play P.T. when ready.";
                     pt::LogInfo("uwp: game assets ready at {} ({})", pt::os::PathToUtf8(game_dir), snap.source_description);
-                    break;
+                    pt::uwp::BootLogStep("bootstrap: game data ready; waiting at launcher home for explicit Play P.T.");
                 }
+            }
+            if (worker_done.load(std::memory_order_acquire) && worker_result_consumed) {
                 const auto now = std::chrono::steady_clock::now();
                 if (rescan_pending && !pending_folder) {
                     rescan_pending = false;
                     last_rescan = now;
                     worker = launch_worker();
                     setup_status = "Searching LocalState, USB storage and DevelopmentFiles...";
-                } else if (now - last_rescan > kRescanInterval && !pending_folder) {
+                } else if (!assets_ready && now - last_rescan > kRescanInterval && !pending_folder) {
                     last_rescan = now;
                     worker = launch_worker();
                 }
@@ -10637,14 +11063,14 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 ImGui::TextUnformatted("P.T.");
                 pt::ui::PopXboxHeaderFont();
                 ImGui::SameLine(0.0f, 22.0f * ui_scale);
-                ImGui::TextColored(pt::ui::ThemeTokens::muted_text, "XBOX SERIES X|S  /  SETUP");
+                ImGui::TextColored(pt::ui::ThemeTokens::muted_text, "%s  /  LAUNCHER", app.xbox_tier.c_str());
                 ImGui::SameLine(0.0f, 36.0f * ui_scale);
                 if (page == XboxSetupPage::Browser) {
                     ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "STORAGE BROWSER");
                 } else {
                     const std::array<std::pair<const char*, XboxSetupPage>, 3> pages = {{{"HOME", XboxSetupPage::Home},
                                                                                           {"SETTINGS", XboxSetupPage::Settings},
-                                                                                          {"DIAGNOSTICS", XboxSetupPage::Diagnostics}}};
+                                                                                          {"DEBUG", XboxSetupPage::Diagnostics}}};
                     for (const auto& tab : pages) {
                         if (tab.second == page) ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent_hover);
                         else ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
@@ -10668,20 +11094,23 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::TextUnformatted("THE HALLWAY IS WAITING");
                     ImGui::PopStyleColor();
                     pt::ui::PushXboxHeaderFont();
-                    ImGui::TextUnformatted("Find your game data.");
+                    ImGui::TextUnformatted(assets_ready ? "Ready when you are." : "Find your game data.");
                     pt::ui::PopXboxHeaderFont();
                     ImGui::Spacing();
-                    ImGui::TextWrapped("Browse LocalState or removable storage. Your game files stay on this console or USB drive.");
+                    ImGui::TextWrapped("P.T. always opens here first. Browse LocalState or removable storage; game files stay on this console or USB drive.");
                     ImGui::Spacing();
                     ImGui::TextDisabled("A game-data folder contains pt.dat, or chunk1.psarc and texture.qar.");
                     ImGui::Spacing();
                     ImGui::Separator();
                     ImGui::Spacing();
-                    static constexpr const char* home_actions[] = {"Browse storage for game data", "Rescan storage", "Settings",
-                                                                   "Diagnostics", "Exit P.T."};
+                    static constexpr const char* home_actions[] = {"Play P.T.", "Browse storage for game data", "Rescan storage", "Settings",
+                                                                   "Debug", "Exit P.T."};
                     const float action_w = std::max(0.0f, ImGui::GetContentRegionAvail().x);
                     for (int i = 0; i < static_cast<int>(std::size(home_actions)); ++i) {
-                        if (ImGui::Selectable(home_actions[i], home_selection == i, 0, ImVec2(action_w, 58.0f * ui_scale))) {
+                        ImGui::BeginDisabled(i == 0 && !assets_ready);
+                        const bool clicked = ImGui::Selectable(home_actions[i], home_selection == i, 0, ImVec2(action_w, 58.0f * ui_scale));
+                        ImGui::EndDisabled();
+                        if (clicked) {
                             home_selection = i;
                             activate_home();
                         }
@@ -10691,7 +11120,14 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::BeginChild("##HomeStatus", ImVec2(-1.0f, -1.0f), true);
                     ImGui::TextColored(pt::ui::ThemeTokens::accent, "SETUP STATUS");
                     ImGui::Spacing();
-                    if (!is_done) {
+                    if (assets_ready) {
+                        ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "P.T. game data ready");
+                        ImGui::Spacing();
+                        pt::ui::PushXboxMonoFont();
+                        ImGui::TextWrapped("%s", pt::os::PathToUtf8(game_dir).c_str());
+                        pt::ui::PopXboxMonoFont();
+                        ImGui::TextDisabled("Select Play P.T. when you are ready. The game will not start automatically.");
+                    } else if (!is_done) {
                         ImGui::TextUnformatted("Searching connected storage...");
                         ImGui::Spacing();
                         ImGui::TextColored(pt::ui::ThemeTokens::text, "%s", p_snap.stage.c_str());
@@ -10704,13 +11140,6 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         ImGui::Spacing();
                         const float fraction = p_snap.total ? static_cast<float>(static_cast<double>(p_snap.done) / p_snap.total) : 0.0f;
                         ImGui::ProgressBar(fraction, ImVec2(-1.0f, 22.0f * ui_scale));
-                    } else if (r_snap.ok) {
-                        ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "Game data found");
-                        ImGui::Spacing();
-                        pt::ui::PushXboxMonoFont();
-                        ImGui::TextWrapped("%s", pt::os::PathToUtf8(r_snap.game_dir).c_str());
-                        pt::ui::PopXboxMonoFont();
-                        ImGui::TextDisabled("Starting the game...");
                     } else {
                         ImGui::TextColored(pt::ui::ThemeTokens::danger, "No game data found yet.");
                         ImGui::Spacing();
@@ -10861,16 +11290,18 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::BeginChild("##SettingsRows", ImVec2(left_w, -1.0f), true);
                     ImGui::TextColored(pt::ui::ThemeTokens::accent, "DISPLAY AND CONTROLLER");
                     ImGui::Spacing();
-                    const std::array<const char*, 3> names = {"Frame pacing", "HDR output", "Controller vibration"};
-                    const std::array<std::string, 3> values = {
+                    const std::array<const char*, 5> names = {"VSync", "FPS cap", "HDR output", "Controller vibration", "Telemetry HUD"};
+                    const std::array<std::string, 5> values = {
                         app.settings.display.vsync ? "On" : "Off",
+                        XboxFpsCapLabel(app.settings.display.fps_limit),
                         safe_mode ? "Locked during Safe Mode" : !hdmi.hdr_active ? "Not detected" : app.settings.display.hdr ? "On" : "Off",
-                        app.settings.input.rumble ? "On" : "Off"};
+                        app.settings.input.rumble ? "On" : "Off",
+                        app.settings.ui.telemetry_hud ? "On" : "Off"};
                     for (int i = 0; i < static_cast<int>(names.size()); ++i) {
-                        const bool enabled = i != 1 || (!safe_mode && hdmi.hdr_active);
+                        const bool enabled = i != 2 || (!safe_mode && hdmi.hdr_active);
                         ImGui::BeginDisabled(!enabled);
                         const bool clicked = ImGui::Selectable(names[static_cast<size_t>(i)], settings_selection == i, 0,
-                                                               ImVec2(ImGui::GetContentRegionAvail().x * 0.68f, 64.0f * ui_scale));
+                                                               ImVec2(ImGui::GetContentRegionAvail().x * 0.68f, 60.0f * ui_scale));
                         ImGui::EndDisabled();
                         if (clicked) {
                             settings_selection = i;
@@ -10883,7 +11314,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::Spacing();
                     ImGui::Separator();
                     ImGui::Spacing();
-                    ImGui::TextWrapped("Changes apply immediately and are saved to this console. Controller vibration takes effect when gameplay starts.");
+                    ImGui::TextWrapped("Changes apply immediately and are saved to this console. The FPS cap cycles Unlocked, 30, then 60. Telemetry can also be toggled from Debug.");
                     if (!setup_status.empty()) {
                         ImGui::Spacing();
                         ImGui::TextWrapped("%s", setup_status.c_str());
@@ -10909,21 +11340,42 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::EndChild();
                 } else {
                     ImGui::BeginChild("##DiagnosticsInfo", ImVec2(-1.0f, -1.0f), true);
-                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "LIVE DIAGNOSTICS");
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "DEBUG AND LIVE DIAGNOSTICS");
                     ImGui::Spacing();
-                    const pt::gpu::DeviceInfo& device = app.renderer.Gpu().Info();
-                    ImGui::Text("Console: %s", hdmi.device_name.empty() ? "Xbox UWP" : hdmi.device_name.c_str());
-                    ImGui::Text("Display: %u x %u @ %.1f Hz  |  HDR %s", hdmi.width, hdmi.height, hdmi.refresh_hz,
-                                hdmi.hdr_active ? "available" : "off");
-                    ImGui::Text("Controller: %s", pt::devices::GamepadsReady() ? "connected" : "waiting for input");
-                    ImGui::Text("Safe Mode: %s", safe_mode ? "active" : "off");
+                    const bool hud_clicked = ImGui::Selectable("Telemetry HUD", debug_selection == 0, 0,
+                                                                 ImVec2(ImGui::GetContentRegionAvail().x * 0.62f, 54.0f * ui_scale));
+                    if (hud_clicked) {
+                        debug_selection = 0;
+                        toggle_setting(4);
+                    }
+                    ImGui::SameLine(0.0f, 16.0f * ui_scale);
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "%s", app.settings.ui.telemetry_hud ? "On" : "Off");
+                    ImGui::Text("FPS cap: %s  |  VSync: %s  |  tier: %s", XboxFpsCapLabel(app.settings.display.fps_limit).c_str(),
+                                app.settings.display.vsync ? "On" : "Off", app.xbox_tier.c_str());
+                    if (telemetry.frames.fps > 0.0) {
+                        ImGui::Text("Launcher frame average: %.1f FPS / %.2f ms", telemetry.frames.fps, telemetry.frames.frame_ms);
+                    } else {
+                        ImGui::Text("Launcher frame time: %.2f ms", telemetry.frames.frame_ms);
+                    }
+                    const auto [render_width, render_height] = XboxRenderResolution(app);
+                    ImGui::Text("Render resolution: %u x %u", render_width, render_height);
+                    telemetry.RefreshRam(std::chrono::steady_clock::now());
+                    if (telemetry.ram_available) {
+                        ImGui::Text("App memory: %.0f / %.0f MiB", static_cast<double>(telemetry.ram_used_bytes) / (1024.0 * 1024.0),
+                                    static_cast<double>(telemetry.ram_limit_bytes) / (1024.0 * 1024.0));
+                    } else {
+                        ImGui::TextDisabled("App memory budget is not currently available.");
+                    }
                     ImGui::Spacing();
                     ImGui::Separator();
                     ImGui::Spacing();
-                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "RENDERER");
+                    const pt::gpu::DeviceInfo& device = app.renderer.Gpu().Info();
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "CONSOLE AND RENDERER");
+                    ImGui::Text("Display: %u x %u @ %.1f Hz  |  HDR %s", hdmi.width, hdmi.height, hdmi.refresh_hz,
+                                hdmi.hdr_active ? "available" : "off");
+                    ImGui::Text("Controller: %s  |  Safe Mode: %s", pt::devices::GamepadsReady() ? "connected" : "waiting for input",
+                                safe_mode ? "active" : "off");
                     ImGui::TextWrapped("Adapter: %s", device.adapter.empty() ? "Unknown" : device.adapter.c_str());
-                    ImGui::Text("Dedicated memory field: %s MiB (UMA; not total console memory)",
-                                XboxStorageSize(device.dedicated_video_memory).c_str());
                     double gpu_used = 0.0, gpu_budget = 0.0;
                     app.renderer.Gpu().DeviceLocalUsage(gpu_used, gpu_budget);
                     if (gpu_budget > 0.0) ImGui::Text("GPU allocation: %.0f / %.0f MiB", gpu_used, gpu_budget);
@@ -10931,13 +11383,21 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::Spacing();
                     ImGui::Separator();
                     ImGui::Spacing();
-                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "FILES AND LOGS");
-                    ImGui::Text("Network log stream: %s", net_log_ok ? "ready" : "not available");
-                    if (net_log_ok) ImGui::Text("PC log port: %u", net_log_port);
-                    ImGui::Text("Log files: pt.log and pt_boot.log in LocalState");
-                    pt::ui::PushXboxMonoFont();
-                    ImGui::TextWrapped("%s", pt::os::PathToUtf8(user_dir).c_str());
-                    pt::ui::PopXboxMonoFont();
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "EXACT LOG PATHS");
+                    if (net_log_ok) ImGui::Text("Network log stream: ready (port %u)", net_log_port);
+                    else ImGui::TextDisabled("Network log stream: not available");
+                    const auto draw_debug_path = [&](const char* label, const std::filesystem::path& path) {
+                        ImGui::TextDisabled("%s", label);
+                        pt::ui::PushXboxMonoFont();
+                        ImGui::TextWrapped("%s", pt::os::PathToUtf8(path).c_str());
+                        pt::ui::PopXboxMonoFont();
+                    };
+                    draw_debug_path("Primary session log (LocalState)", user_dir / "pt.log");
+                    draw_debug_path("Previous session backup", user_dir / "pt-previous.log");
+                    draw_debug_path("Boot log (LocalState)", user_dir / "pt_boot.log");
+                    if (!app.usb_log_path.empty()) draw_debug_path("USB mirror (active game-data drive)", app.usb_log_path);
+                    else ImGui::TextDisabled("USB log mirror: inactive (game data is not on removable storage).");
+                    if (!game_dir.empty()) draw_debug_path("Active game-data folder", game_dir);
                     if (local_state_space_known) {
                         ImGui::Text("LocalState free space: %s of %s", XboxStorageSize(local_state_free_bytes).c_str(),
                                     XboxStorageSize(local_state_total_bytes).c_str());
@@ -10946,7 +11406,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::Separator();
                     ImGui::Spacing();
                     ImGui::TextColored(pt::ui::ThemeTokens::accent, "BOOTSTRAP");
-                    ImGui::Text("Asset scan: %s", is_done ? (r_snap.ok ? "complete" : "waiting for game data") : "running");
+                    ImGui::Text("Asset scan: %s", assets_ready ? "complete; waiting for Play P.T." : is_done ? "waiting for game data" : "running");
                     if (!p_snap.stage.empty()) ImGui::TextWrapped("%s", p_snap.stage.c_str());
                     if (!p_snap.detail.empty()) {
                         pt::ui::PushXboxMonoFont();
@@ -10981,12 +11441,14 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     hint(pt::ui::XboxAtlasImage::RB, "Next page");
                     hint(pt::ui::XboxAtlasImage::B, "Back", true);
                 } else if (page == XboxSetupPage::Diagnostics) {
+                    hint(pt::ui::XboxAtlasImage::Dpad, "Choose debug option");
+                    hint(pt::ui::XboxAtlasImage::A, "Toggle HUD");
                     hint(pt::ui::XboxAtlasImage::LB, "Previous page");
                     hint(pt::ui::XboxAtlasImage::RB, "Next page");
                     hint(pt::ui::XboxAtlasImage::B, "Back", true);
                 } else {
                     hint(pt::ui::XboxAtlasImage::Dpad, "Navigate");
-                    hint(pt::ui::XboxAtlasImage::A, "Open");
+                    hint(pt::ui::XboxAtlasImage::A, home_selection == 0 ? "Play P.T." : "Open selected");
                     hint(pt::ui::XboxAtlasImage::X, "Rescan");
                     hint(pt::ui::XboxAtlasImage::LB, "Previous page");
                     hint(pt::ui::XboxAtlasImage::RB, "Next page", true);
@@ -11013,6 +11475,13 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 }
                 pt::uwp::Step("startup: bootstrap status frame EndFrame (D3D12 present)");
                 app.renderer.EndFrame(true);
+                telemetry.frames.PresentedFrame(std::chrono::steady_clock::now());
+                const int launcher_cap = app.settings.display.fps_limit;
+                if (launcher_cap > 0) {
+                    const auto deadline = loop_now + std::chrono::nanoseconds(1000000000LL / launcher_cap);
+                    const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - std::chrono::steady_clock::now());
+                    if (wait.count() > 0) SDL_DelayPrecise(static_cast<Uint64>(wait.count()));
+                }
                 if (first_status_frame) {
                     first_status_frame = false;
                     pt::uwp::BootLogStep("startup: bootstrap status frame presented");
@@ -11053,7 +11522,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 app.vfs = &vfs;
                 app.models = std::make_unique<pt::ModelCache>(vfs, app.scene, app.textures);
                 pt::uwp::BootLogStep("run: game loop");
-                result = RunGame(app, vfs);
+                result = RunGame(app, vfs, &telemetry);
                 app.renderer.Gpu().WaitIdle();
                 app.models->Clear();
                 app.models.reset();
@@ -11077,6 +11546,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         SDL_Quit();
     }
     pt::LogExit(result, "normal end");
+    pt::LogFlush();
     pt::uwp::StopNetLogServer();
     pt::uwp::DeleteFileFromApp(boot_guard_path);
     return result;
@@ -11181,7 +11651,11 @@ int main(int argc, char** argv) {
         if (std::filesystem::exists(log_path, ec))
             std::filesystem::copy_file(log_path, log_path.parent_path() / "pt-previous.log", std::filesystem::copy_options::overwrite_existing, ec);
     }
+#ifndef PT_XBOX_UWP
+    // The UWP entry point already opened the LocalState session log before SDL startup.
+    // This desktop-only compatibility entry point must never truncate that file again.
     pt::LogSetFile(log_path);
+#endif
     if (UpdateJournalAtStart(options) == JournalAtStart::Relaunch) {
         pt::LogExit(0, "restarted after an interrupted update was undone");
         return 0;

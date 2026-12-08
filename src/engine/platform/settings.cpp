@@ -387,6 +387,7 @@ bool LoadAppSettings(const std::filesystem::path& path, AppSettings& out) {
     out.accessibility.gyro_sensitivity =
         std::isfinite(out.accessibility.gyro_sensitivity) ? std::clamp(out.accessibility.gyro_sensitivity, 0.25f, 4.0f) : 1.0f;
     Read(v, "ui.support_prompts", out.ui.support_prompts);
+    Read(v, "ui.telemetry_hud", out.ui.telemetry_hud);
     Read(v, "ui.last_version", out.ui.last_version);
     Read(v, "extras.speedrun", out.extras.speedrun);
     Read(v, "extras.livesplit", out.extras.livesplit);
@@ -741,6 +742,8 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& s) {
     text << "\n[ui]\n"
          << "; the Support on Patreon button on the start screen, the pause menu, the Museum, the loop browser and the credits: 1 shown, 0 hidden\n"
          << "support_prompts = " << (s.ui.support_prompts ? 1 : 0) << "\n"
+         << "; Xbox telemetry HUD: 1 shown, 0 hidden\n"
+         << "telemetry_hud = " << (s.ui.telemetry_hud ? 1 : 0) << "\n"
          << "; the version the last start ran (a new version thanks you for the update once)\n"
          << "last_version = " << s.ui.last_version << "\n";
     if (!s.accessibility.gyro_bias.empty()) {

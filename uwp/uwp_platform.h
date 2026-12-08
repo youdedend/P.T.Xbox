@@ -29,6 +29,9 @@ struct HdmiDisplayModeInfo {
 // Safe to call from pure C++20 translation units (implemented in uwp/uwp_main.cpp).
 HdmiDisplayModeInfo GetHdmiDisplayMode();
 
+// Reads the UWP process budget and current usage (bytes) through Windows::System::MemoryManager.
+bool QueryAppMemoryUsage(uint64_t* used_bytes, uint64_t* limit_bytes) noexcept;
+
 // Returns CoreWindow::GetForCurrentThread() as an unowned IUnknown* (void*), or nullptr if unavailable.
 void* GetCurrentCoreWindowUnknown();
 

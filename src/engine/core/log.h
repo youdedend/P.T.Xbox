@@ -11,8 +11,10 @@ namespace pt {
 enum class LogLevel { Debug, Info, Warn, Error };
 
 void LogWrite(LogLevel level, std::string_view text);
-void LogSetFile(const std::filesystem::path& path);
+void LogSetFile(const std::filesystem::path& path, std::string_view session_id = {});
+void LogFlush();
 #ifdef PT_XBOX_UWP
+bool LogSetMirrorFile(const std::filesystem::path& path, std::string_view session_id = {});
 void SetBootLogMirror(bool enabled);
 #endif
 bool LogTryWrite(LogLevel level, std::string_view text);

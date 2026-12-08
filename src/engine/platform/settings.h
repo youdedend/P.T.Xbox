@@ -175,6 +175,7 @@ struct AppSettings {
     std::map<std::string, std::string> keys;
     struct Ui {
         bool support_prompts = true;
+        bool telemetry_hud = false;
         std::string last_version;
         bool operator==(const Ui&) const = default;
     } ui;
