@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <system_error>
@@ -221,21 +222,28 @@ struct Sha256Ctx {
     }
 
     void Update(const uint8_t* data, size_t len) {
+        // buf_len is maintained in [0, sizeof(buf)); keep the precondition explicit so
+        // optimized host builds can prove the partial-block copy cannot underflow `take`.
+        if (buf_len >= sizeof(buf)) std::abort();
         bit_len += uint64_t(len) * 8u;
         size_t i = 0;
-        if (buf_len > 0 && buf_len + len >= 64) {
-            const size_t take = 64 - buf_len;
-            std::memcpy(buf + buf_len, data, take);
-            Transform(buf);
-            buf_len = 0;
-            i += take;
+        if (buf_len > 0) {
+            const size_t take = sizeof(buf) - buf_len;
+            if (len >= take) {
+                std::memcpy(buf + buf_len, data, take);
+                Transform(buf);
+                buf_len = 0;
+                i = take;
+            }
         }
-        for (; i + 64 <= len; i += 64) {
+        while (len - i >= sizeof(buf)) {
             Transform(data + i);
+            i += sizeof(buf);
         }
         if (i < len) {
-            std::memcpy(buf + buf_len, data + i, len - i);
-            buf_len += len - i;
+            const size_t remaining = len - i;
+            std::memcpy(buf + buf_len, data + i, remaining);
+            buf_len += remaining;
         }
     }
 

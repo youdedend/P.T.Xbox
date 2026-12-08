@@ -75,10 +75,30 @@ int main(int argc, char** argv) {
         }
         {
             std::ofstream corrupt(crc_ini, std::ios::binary | std::ios::trunc);
-            corrupt << "[display]\nwidth = corrupted\n";
+            corrupt << "[display]\nwidth = corrupted\n; pt_crc32 = 00000000\n";
         }
         pt::AppSettings recovered{};
         Check("CRC mismatch recovers last good backup", pt::LoadAppSettings(crc_ini, recovered) && recovered.display.width == first.display.width);
+    }
+
+    {
+        const std::filesystem::path xbox_ini = dir / "xbox-section.ini";
+        pt::AppSettings first{};
+        pt::AppSettings updated{};
+        updated.display.vsync = false;
+        bool ok = pt::SaveAppSettings(xbox_ini, first);
+        {
+            std::ofstream append(xbox_ini, std::ios::binary | std::ios::app);
+            append << "\n[xbox]\ngame_dir=E:\\PT\\CUSA01127\n";
+            ok = ok && static_cast<bool>(append);
+        }
+        ok = ok && pt::SaveAppSettings(xbox_ini, updated);
+        std::ifstream saved_in(xbox_ini, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(saved_in)), std::istreambuf_iterator<char>());
+        pt::AppSettings restored{};
+        Check("settings updates preserve the Xbox game-folder section",
+              ok && saved.find("[xbox]\ngame_dir=E:\\PT\\CUSA01127") != std::string::npos &&
+                  pt::LoadAppSettings(xbox_ini, restored) && !restored.display.vsync);
     }
 
     {

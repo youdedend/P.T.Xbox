@@ -157,6 +157,16 @@ bool DirectoryExistsFromApp(const std::filesystem::path& path) {
     return (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+bool GetFreeSpaceFromApp(const std::filesystem::path& path, uint64_t* available_bytes, uint64_t* total_bytes) {
+    if (path.empty()) return false;
+    const std::wstring wpath = NormalizeWidePath(path);
+    ULARGE_INTEGER available{}, total{}, total_free{};
+    if (!GetDiskFreeSpaceExFromAppW(wpath.c_str(), &available, &total, &total_free)) return false;
+    if (available_bytes) *available_bytes = available.QuadPart;
+    if (total_bytes) *total_bytes = total.QuadPart;
+    return true;
+}
+
 bool CreateDirectoriesFromApp(const std::filesystem::path& path) {
     if (path.empty()) return false;
     const std::filesystem::path norm = path.lexically_normal();

@@ -22,3 +22,12 @@ Retrieved from the official google/fonts repository (Noto Sans and Noto Sans SC 
   SHA256 `e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc`
 - ArefRuqaa.ttf: https://raw.githubusercontent.com/google/fonts/main/ofl/arefruqaa/ArefRuqaa-Regular.ttf
   SHA256 `ceb786d83ba92f35e96efcd8623c2858d288e0c543c8761ba35b1020989464f9`
+
+## Xbox setup UI
+
+The built-in Xbox setup UI deploys three additional fonts: Cinzel SemiBold for headings, a
+renamed Source Sans 3 derivative (`PT-Body-Sans.ttf`) for body text, and a renamed Source Code
+Pro derivative (`PT-Code-Mono.ttf`) for paths and diagnostics. Renaming avoids the upstream
+reserved font names. Their original SIL Open Font License notices are included as
+`OFL-Cinzel.txt`, `OFL-SourceSans3.txt`, and `OFL-SourceCodePro.txt`; the font files and notices
+are bundled together under the same OFL terms.

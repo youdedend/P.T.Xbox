@@ -1,4 +1,4 @@
-# Xbox Series X|S Dev Mode (UWP) — Mandatory Pre-Flight Gates & 15 Verified Hardware Landmines
+# Xbox Series X|S Dev Mode (UWP) — Mandatory Pre-Flight Gates & 26 Verified Hardware Landmines
 
 > **MANDATORY FOR ALL CONTRIBUTORS & AI AGENTS:** Read this entire checklist before writing or shipping any Xbox UWP code. Every rule below was verified on real **Xbox Series S / Series X Developer Mode** hardware.
 
@@ -224,22 +224,30 @@ callback will signal.
 em-dashes should be, one huge empty dark box, no controller buttons, and a 15 s rescan loop that
 never let the user choose a folder. Drives were only probed at their roots.
 
-**Fixes:**
-- **Font:** `ui::LoadBootstrapFont()` loads the bundled `fonts/NotoSans.ttf` at 30 px for a 1080p
-  target *before* the atlas is first built (order matters; afterwards ImGui has already locked in
-  the bitmap font). Falls back to `AddFontDefault()`. All bootstrap text is ASCII-only, so a font
-  fallback can never produce `?` again.
+**Fixes and current Xbox UI rules:**
+- **Font:** load the bundled Source Sans 3 body font before the first ImGui atlas build, with Cinzel
+  for display headings and Source Code Pro reserved for paths/logs. Keep the Noto Sans fallback
+  where present and finally fall back to `AddFontDefault()`. Use ASCII-only bootstrap text so a
+  missing font can never turn punctuation into `?`.
 - **Depth:** `ScanForGameData(depth)` walks LocalState, every drive, and every
   `<drive>\DevelopmentFiles` up to 3 levels, so `E:\PT`, `E:\XStation\...` and
   `D:\DevelopmentFiles\<anything>` are found without copying 1.3 GB into `LocalState\game`.
   `BootstrapGameAssets` falls back to it when the shallow anchors miss.
-- **Persisted choice:** the chosen folder is saved as `game_dir=` in an `[xbox]` section of
-  `pt.ini` (other sections are copied through untouched) and honoured on the next boot.
-- **Menu:** a real 10-foot layout inside the 5% TV safe area with `(A) Choose Game Folder`
-  (WinRT `FolderPicker` via `IInitializeWithWindow` + `IWindowNative` for the HWND),
-  `(X) Rescan USB and DevelopmentFiles`, `(B) Exit`, the exact expected filenames
-  (`chunk1.psarc` + `texture.qar`), and status text. Gamepad buttons and keyboard equivalents both
-  drive it.
+- **Persisted choice:** save the selected game-data path as `game_dir=` in the `[xbox]` section of
+  `pt.ini` (other sections are copied through untouched) and honour it on the next boot. Selection
+  is based on game-file validation, never a required folder name.
+- **Built-in browser (no WinRT `FolderPicker`):** Xbox Dev Mode's brokered picker is unreliable.
+  Enumerate LocalState and removable-storage roots (at minimum `D:\\` and `E:\\`) directly with
+  `FindFirstFileExFromAppW` through the AppContainer-safe filesystem helper. Let the player browse
+  any custom directory, show game-data validation badges and per-root free space, and persist the
+  selected path atomically. Keep auto-discovery as a fallback, not as the only way to choose data.
+- **10-foot layout:** use the 5% TV safe area, large rows, generous card/button padding, a readable
+  status area, and high-contrast text. Use the bundled CC0 Xbox Series Double prompt sprites
+  (`A/B/X/Y`, `LB/RB`, D-pad, `View/Menu`, `LS/RS`) without stretching pill-shaped prompts. Keep
+  exactly one unified bottom controller-hint bar rather than repeating hints inside cards.
+- **Actions:** show `(A) Open`, `(Y) Select folder`, `(B) Back`, and a refresh action in the browser;
+  preserve the bootstrap screen's `(A) Browse`, `(X) Rescan`, and `(B) Exit` behavior outside it.
+  Gamepad and keyboard navigation must both work.
 
 ## 22. Bounding the waits inside the management thread is not enough (XAudio2 replaces WASAPI)
 

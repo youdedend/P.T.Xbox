@@ -84,6 +84,32 @@ std::string Trim(const std::string& text) {
     return text.substr(begin, end - begin + 1);
 }
 
+std::string ReadXboxSection(const std::filesystem::path& path) {
+    std::string section;
+    std::string contents;
+    std::string line;
+    if (!ReadSettingsFile(path, contents)) return {};
+
+    bool in_xbox = false;
+    size_t position = 0;
+    while (position < contents.size()) {
+        const size_t newline = contents.find('\n', position);
+        const size_t end = newline == std::string::npos ? contents.size() : newline;
+        line = contents.substr(position, end - position);
+        const std::string trimmed = Trim(line);
+        if (!trimmed.empty() && trimmed.front() == '[') {
+            if (in_xbox) break;
+            in_xbox = trimmed == "[xbox]";
+            if (in_xbox) section += "[xbox]\n";
+        } else if (in_xbox && trimmed.rfind("; pt_crc32 = ", 0) != 0) {
+            section += line;
+            section.push_back('\n');
+        }
+        position = newline == std::string::npos ? contents.size() : newline + 1;
+    }
+    return section;
+}
+
 Values Parse(std::istream& in) {
     Values values;
     std::string section;
@@ -740,7 +766,9 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& s) {
     }
 #ifdef PT_XBOX_UWP
     if (!path.parent_path().empty()) pt::uwp::CreateDirectoriesFromApp(path.parent_path());
-    const std::string data = WithCrcFooter(text.str());
+    std::string data = WithCrcFooter(text.str());
+    const std::string preserved_xbox_section = ReadXboxSection(path);
+    if (!preserved_xbox_section.empty()) data += preserved_xbox_section;
     const auto write = [&](const std::filesystem::path& file) {
         std::FILE* f = os::OpenFile(file, "wb");
         if (!f) return false;
@@ -774,7 +802,9 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& s) {
 #else
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
-    const std::string data = WithCrcFooter(text.str());
+    std::string data = WithCrcFooter(text.str());
+    const std::string preserved_xbox_section = ReadXboxSection(path);
+    if (!preserved_xbox_section.empty()) data += preserved_xbox_section;
     const auto write = [&](const std::filesystem::path& file) {
         std::ofstream out(file, std::ios::binary | std::ios::trunc);
         if (!out) return false;

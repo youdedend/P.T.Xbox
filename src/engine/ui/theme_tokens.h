@@ -3,8 +3,16 @@
 #include <imgui.h>
 
 #ifdef PT_XBOX_UWP
-#include <system_error>
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <iterator>
+#include <string>
+#include <utility>
+#include <vector>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -12,6 +20,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <stb_image.h>
+#include "uwp_platform.h"
 #endif
 
 namespace pt::ui {
@@ -33,39 +43,265 @@ struct ThemeTokens {
     static inline const ImVec4 danger{0.73f, 0.22f, 0.19f, 1.0f};
 };
 
-
 #ifdef PT_XBOX_UWP
-// 10-foot UI: ImGui's default 13 px bitmap font is unreadable on a TV. Load the bundled
-// NotoSans at 30 px for a 1080p target; ImGui scales the atlas with the display, and the
-// pre-game status screen additionally applies SetWindowFontScale for 1440p/4K.
-//
-// Also fixes the "?" glyphs seen in the screenshot: those came from em-dashes and curly
-// quotes that the bitmap font lacks. Loading a real TTF covers them, and the status screen
-// is written with ASCII-only punctuation for text that must survive any font fallback.
-inline void LoadBootstrapFont() {
-    ImGuiIO& io = ImGui::GetIO();
-    if (io.Fonts->Fonts.Size > 0) {
-        return; // already built (a second Init would assert)
-    }
-    // ExecutableDir() is the MSIX install folder on UWP; uwp/CMakeLists.txt stages assets/fonts.
+// Pack the official CC0 prompt sprites and the setup photograph into the same RGBA atlas as
+// ImGui's fonts. The D3D12 backend owns the upload, so the browser/debug UI uses no second
+// texture heap and does not bypass the engine's existing descriptor allocation path.
+enum class XboxAtlasImage : size_t {
+    Forest,
+    A, B, X, Y,
+    LB, RB, Dpad,
+    View, Menu, LS, RS,
+    Count,
+};
+
+struct XboxAtlasRect {
+    ImFontAtlasRectId id = ImFontAtlasRectId_Invalid;
+    int width = 0;
+    int height = 0;
+};
+
+inline std::array<XboxAtlasRect, static_cast<size_t>(XboxAtlasImage::Count)>& XboxAtlasRects() {
+    static std::array<XboxAtlasRect, static_cast<size_t>(XboxAtlasImage::Count)> rects{};
+    return rects;
+}
+
+inline ImFont*& XboxHeaderFontStorage() {
+    static ImFont* font = nullptr;
+    return font;
+}
+
+inline ImFont*& XboxMonoFontStorage() {
+    static ImFont* font = nullptr;
+    return font;
+}
+
+inline std::filesystem::path XboxPackageRoot() {
+    const std::filesystem::path installed = pt::uwp::InstalledPackageFolder();
+    if (!installed.empty()) return installed;
+
     wchar_t module[32768]{};
-    ::GetModuleFileNameW(nullptr, module, 32768);
-    const std::filesystem::path base = std::filesystem::path(module).parent_path() / "fonts";
-    const std::filesystem::path latin = base / "NotoSans.ttf";
-    std::error_code ec;
-    if (std::filesystem::is_regular_file(latin, ec)) {
-        ImFontConfig cfg;
-        cfg.OversampleH = 2;
-        cfg.OversampleV = 1;
-        cfg.PixelSnapH = true;
-        // GetGlyphRangesDefault covers Basic+Extended Latin and the typographic punctuation
-        // (em dash, curly quotes) that rendered as '?' with the bitmap font.
-        if (io.Fonts->AddFontFromFileTTF(latin.string().c_str(), 30.0f, &cfg, io.Fonts->GetGlyphRangesDefault()) !=
-            nullptr) {
-            return; // first font becomes the default
+    const DWORD length = ::GetModuleFileNameW(nullptr, module, static_cast<DWORD>(std::size(module)));
+    if (length == 0 || length >= std::size(module)) return {};
+    return std::filesystem::path(std::wstring(module, length)).parent_path();
+}
+
+inline bool ReadPackageAsset(const std::filesystem::path& path, std::vector<unsigned char>& bytes) {
+    std::FILE* file = pt::uwp::OpenFileFromApp(path, "rb");
+    if (!file) return false;
+    if (std::fseek(file, 0, SEEK_END) != 0) {
+        std::fclose(file);
+        return false;
+    }
+    const long length = std::ftell(file);
+    if (length <= 0 || length > 16 * 1024 * 1024 || std::fseek(file, 0, SEEK_SET) != 0) {
+        std::fclose(file);
+        return false;
+    }
+    bytes.resize(static_cast<size_t>(length));
+    const size_t got = std::fread(bytes.data(), 1, bytes.size(), file);
+    std::fclose(file);
+    if (got != bytes.size()) {
+        bytes.clear();
+        return false;
+    }
+    return true;
+}
+
+inline ImFont* AddPackageFont(ImFontAtlas* atlas, const std::filesystem::path& path, float pixels,
+                              ImFontConfig config, const ImWchar* glyph_ranges) {
+    std::vector<unsigned char> bytes;
+    if (!atlas || !ReadPackageAsset(path, bytes) || bytes.size() > static_cast<size_t>(0x7fffffff)) return nullptr;
+    void* owned = IM_ALLOC(bytes.size());
+    if (!owned) return nullptr;
+    std::memcpy(owned, bytes.data(), bytes.size());
+    return atlas->AddFontFromMemoryTTF(owned, static_cast<int>(bytes.size()), pixels, &config, glyph_ranges);
+}
+
+struct XboxAtlasUpload {
+    XboxAtlasImage image;
+    ImFontAtlasRectId id = ImFontAtlasRectId_Invalid;
+    int width = 0;
+    int height = 0;
+    std::vector<unsigned char> rgba;
+};
+
+inline bool DecodePackagePng(const std::filesystem::path& path, bool crop_alpha, XboxAtlasUpload& out) {
+    std::vector<unsigned char> encoded;
+    if (!ReadPackageAsset(path, encoded) || encoded.size() > static_cast<size_t>(0x7fffffff)) return false;
+    int width = 0, height = 0, channels = 0;
+    unsigned char* decoded = stbi_load_from_memory(encoded.data(), static_cast<int>(encoded.size()), &width, &height, &channels, 4);
+    if (!decoded || width <= 0 || height <= 0 || width > 8192 || height > 8192) {
+        if (decoded) stbi_image_free(decoded);
+        return false;
+    }
+
+    int x0 = 0, y0 = 0, x1 = width, y1 = height;
+    if (crop_alpha) {
+        x0 = width;
+        y0 = height;
+        x1 = y1 = 0;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                if (decoded[(static_cast<size_t>(y) * width + x) * 4 + 3] == 0) continue;
+                x0 = std::min(x0, x);
+                y0 = std::min(y0, y);
+                x1 = std::max(x1, x + 1);
+                y1 = std::max(y1, y + 1);
+            }
+        }
+        if (x0 >= x1 || y0 >= y1) {
+            x0 = y0 = 0;
+            x1 = width;
+            y1 = height;
         }
     }
-    io.Fonts->AddFontDefault(); // last resort; keeps the screen readable at 1x
+
+    out.width = x1 - x0;
+    out.height = y1 - y0;
+    out.rgba.resize(static_cast<size_t>(out.width) * out.height * 4);
+    for (int y = 0; y < out.height; ++y) {
+        const unsigned char* row = decoded + (static_cast<size_t>(y + y0) * width + x0) * 4;
+        std::memcpy(out.rgba.data() + static_cast<size_t>(y) * out.width * 4, row, static_cast<size_t>(out.width) * 4);
+    }
+    stbi_image_free(decoded);
+    return true;
+}
+
+inline void LoadXboxAtlasImages(ImFontAtlas* atlas, const std::filesystem::path& package_root) {
+    if (!atlas || package_root.empty()) return;
+    auto& records = XboxAtlasRects();
+    if (records[static_cast<size_t>(XboxAtlasImage::Forest)].id != ImFontAtlasRectId_Invalid) return;
+
+    struct Definition {
+        XboxAtlasImage image;
+        const char* file;
+        bool crop;
+    };
+    static constexpr Definition definitions[] = {
+        {XboxAtlasImage::Forest, "SetupBackground.png", false},
+        {XboxAtlasImage::A, "icons/xbox_button_a.png", true},
+        {XboxAtlasImage::B, "icons/xbox_button_b.png", true},
+        {XboxAtlasImage::X, "icons/xbox_button_x.png", true},
+        {XboxAtlasImage::Y, "icons/xbox_button_y.png", true},
+        {XboxAtlasImage::LB, "icons/xbox_lb.png", true},
+        {XboxAtlasImage::RB, "icons/xbox_rb.png", true},
+        {XboxAtlasImage::Dpad, "icons/xbox_dpad.png", true},
+        {XboxAtlasImage::View, "icons/xbox_button_view.png", true},
+        {XboxAtlasImage::Menu, "icons/xbox_button_menu.png", true},
+        {XboxAtlasImage::LS, "icons/xbox_ls.png", true},
+        {XboxAtlasImage::RS, "icons/xbox_rs.png", true},
+    };
+
+    std::vector<XboxAtlasUpload> uploads;
+    uploads.reserve(std::size(definitions));
+    for (const Definition& def : definitions) {
+        XboxAtlasUpload upload{};
+        upload.image = def.image;
+        if (!DecodePackagePng(package_root / "Assets" / def.file, def.crop, upload)) continue;
+        upload.id = atlas->AddCustomRect(upload.width, upload.height);
+        if (upload.id == ImFontAtlasRectId_Invalid) continue;
+        uploads.push_back(std::move(upload));
+    }
+
+    // Build RGBA so the colored CC0 sprites remain intact. The atlas is still unlocked here;
+    // the UWP D3D12 backend performs the normal upload on its first NewFrame.
+    atlas->TexPixelsUseColors = true;
+    unsigned char* pixels = nullptr;
+    int atlas_width = 0, atlas_height = 0, bpp = 0;
+    atlas->GetTexDataAsRGBA32(&pixels, &atlas_width, &atlas_height, &bpp);
+    if (!pixels || bpp != 4 || atlas_width <= 0 || atlas_height <= 0) return;
+
+    for (const XboxAtlasUpload& upload : uploads) {
+        ImFontAtlasRect rect;
+        if (!atlas->GetCustomRect(upload.id, &rect) || rect.w != upload.width || rect.h != upload.height ||
+            rect.x + rect.w > atlas_width || rect.y + rect.h > atlas_height) continue;
+        for (int y = 0; y < rect.h; ++y) {
+            unsigned char* destination = pixels + (static_cast<size_t>(rect.y + y) * atlas_width + rect.x) * 4;
+            const unsigned char* source = upload.rgba.data() + static_cast<size_t>(y) * rect.w * 4;
+            std::memcpy(destination, source, static_cast<size_t>(rect.w) * 4);
+        }
+        XboxAtlasRect& stored = records[static_cast<size_t>(upload.image)];
+        stored.id = upload.id;
+        stored.width = upload.width;
+        stored.height = upload.height;
+    }
+}
+
+inline bool GetXboxAtlasRect(XboxAtlasImage image, ImFontAtlasRect& rect) {
+    if (!ImGui::GetCurrentContext()) return false;
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    if (!atlas) return false;
+    const XboxAtlasRect& stored = XboxAtlasRects()[static_cast<size_t>(image)];
+    return stored.id != ImFontAtlasRectId_Invalid && atlas->GetCustomRect(stored.id, &rect);
+}
+
+inline ImFont* XboxHeaderFont() { return XboxHeaderFontStorage(); }
+inline ImFont* XboxMonoFont() { return XboxMonoFontStorage(); }
+
+inline void DrawXboxForestBackground(const ImVec4& scrim = ImVec4(0.035f, 0.030f, 0.025f, 0.66f)) {
+    if (!ImGui::GetCurrentContext()) return;
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    if (!atlas) return;
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImDrawList* draw = ImGui::GetBackgroundDrawList(viewport);
+    const ImVec2 lo = viewport->WorkPos;
+    const ImVec2 hi(lo.x + viewport->WorkSize.x, lo.y + viewport->WorkSize.y);
+    ImFontAtlasRect rect;
+    if (GetXboxAtlasRect(XboxAtlasImage::Forest, rect)) {
+        draw->AddImage(atlas->TexRef, lo, hi, rect.uv0, rect.uv1);
+    } else {
+        draw->AddRectFilled(lo, hi, IM_COL32(14, 13, 12, 255));
+    }
+    draw->AddRectFilled(lo, hi, ImGui::GetColorU32(scrim));
+}
+
+inline void DrawXboxPromptHint(XboxAtlasImage image, const char* text, float height = 32.0f) {
+    ImFontAtlasRect rect;
+    if (GetXboxAtlasRect(image, rect)) {
+        const float width = height * static_cast<float>(rect.w) / static_cast<float>(std::max(rect.h, 1));
+        ImGui::Image(ImGui::GetIO().Fonts->TexRef, ImVec2(width, height), rect.uv0, rect.uv1);
+    } else {
+        ImGui::Dummy(ImVec2(height, height));
+    }
+    if (text && *text) {
+        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::TextUnformatted(text);
+    }
+}
+
+inline void PushXboxHeaderFont() {
+    if (ImFont* font = XboxHeaderFont()) ImGui::PushFont(font);
+}
+inline void PopXboxHeaderFont() {
+    if (XboxHeaderFont()) ImGui::PopFont();
+}
+inline void PushXboxMonoFont() {
+    if (ImFont* font = XboxMonoFont()) ImGui::PushFont(font);
+}
+inline void PopXboxMonoFont() {
+    if (XboxMonoFont()) ImGui::PopFont();
+}
+
+// Load all packaged UI resources before the first D3D12 ImGui frame. Source Sans 3 is the
+// readable default; Cinzel is reserved for page titles and Source Code Pro for paths/logs.
+inline void LoadBootstrapFont() {
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.Fonts->Fonts.Size == 0) {
+        const std::filesystem::path fonts = XboxPackageRoot() / "fonts";
+        ImFontConfig config;
+        config.OversampleH = 2;
+        config.OversampleV = 1;
+        config.PixelSnapH = true;
+        ImFont* body = AddPackageFont(io.Fonts, fonts / "PT-Body-Sans.ttf", 30.0f, config, io.Fonts->GetGlyphRangesDefault());
+        if (!body) body = AddPackageFont(io.Fonts, fonts / "NotoSans.ttf", 30.0f, config, io.Fonts->GetGlyphRangesDefault());
+        if (!body) body = io.Fonts->AddFontDefault();
+        ImFont* header = AddPackageFont(io.Fonts, fonts / "Cinzel-SemiBold.ttf", 40.0f, config, io.Fonts->GetGlyphRangesDefault());
+        ImFont* mono = AddPackageFont(io.Fonts, fonts / "PT-Code-Mono.ttf", 24.0f, config, io.Fonts->GetGlyphRangesDefault());
+        XboxHeaderFontStorage() = header ? header : body;
+        XboxMonoFontStorage() = mono ? mono : body;
+    }
+    LoadXboxAtlasImages(io.Fonts, XboxPackageRoot());
 }
 #endif
 

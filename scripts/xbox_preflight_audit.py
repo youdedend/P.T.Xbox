@@ -202,6 +202,78 @@ REQUIRED_TILE_ASSETS = [
 # The manifest names Square310x310Logo's file "LargeTile.png" in this package.
 TILE_FILENAME_OVERRIDES = {"Square310x310Logo": "LargeTile"}
 
+# Gate 2: every controller-driven bootstrap screen gets its own native-size 1080p review image.
+REQUIRED_UI_PREVIEWS = (
+    "gate2-bootstrap.png",
+    "gate2-folder-browser.png",
+    "gate2-settings.png",
+    "gate2-diagnostics.png",
+)
+REQUIRED_BOOTSTRAP_PROMPTS = (
+    "xbox_button_a.png",
+    "xbox_button_b.png",
+    "xbox_button_x.png",
+    "xbox_button_y.png",
+    "xbox_lb.png",
+    "xbox_rb.png",
+    "xbox_dpad.png",
+    "xbox_button_view.png",
+    "xbox_button_menu.png",
+    "xbox_ls.png",
+    "xbox_rs.png",
+)
+REQUIRED_BOOTSTRAP_FONTS = (
+    "PT-Body-Sans.ttf",
+    "Cinzel-SemiBold.ttf",
+    "PT-Code-Mono.ttf",
+)
+
+
+def audit_gate2_previews(preview_dir: Path) -> list[str]:
+    errors: list[str] = []
+    for name in REQUIRED_UI_PREVIEWS:
+        preview = preview_dir / name
+        if not preview.is_file():
+            errors.append(f"{preview}: Gate 2 UI preview is missing.")
+            continue
+        size = _png_size(preview)
+        if size != (1920, 1080):
+            errors.append(f"{preview}: Gate 2 preview is {size}, expected a 1920x1080 review image.")
+    return errors
+
+
+def audit_bootstrap_assets(root: Path) -> list[str]:
+    """Verify the packaged bootstrap's controller, type, and background assets."""
+    errors: list[str] = []
+    icon_dir = root / "uwp" / "Assets" / "icons"
+    for name in REQUIRED_BOOTSTRAP_PROMPTS:
+        path = icon_dir / name
+        if not path.is_file():
+            errors.append(f"{path}: Xbox controller prompt asset is missing.")
+            continue
+        size = _png_size(path)
+        if size != (128, 128):
+            errors.append(f"{path}: controller prompt is {size}, expected a 128x128 PNG.")
+    for name in REQUIRED_BOOTSTRAP_FONTS:
+        path = root / "assets" / "fonts" / name
+        if not path.is_file() or path.stat().st_size == 0:
+            errors.append(f"{path}: packaged bootstrap font is missing or empty.")
+    background = root / "uwp" / "Assets" / "SetupBackground.png"
+    if not background.is_file():
+        errors.append(f"{background}: bootstrap background is missing.")
+    else:
+        size = _png_size(background)
+        if size != (960, 540):
+            errors.append(f"{background}: bootstrap background is {size}, expected a 960x540 PNG.")
+    return errors
+
+
+def _repository_root_for(path: Path) -> Path | None:
+    for candidate in path.resolve().parents:
+        if (candidate / "docs" / "ui-previews").is_dir() and (candidate / "src" / "main.cpp").is_file():
+            return candidate
+    return None
+
 
 def _png_size(path: Path) -> tuple[int, int] | None:
     """Read a PNG's pixel size from the IHDR chunk without any third-party imaging library."""
@@ -220,6 +292,10 @@ def _png_size(path: Path) -> tuple[int, int] | None:
 def _audit_splash_and_tiles(manifest_path: Path, root: ET.Element) -> list[str]:
     errors: list[str] = []
     assets_dir = manifest_path.parent / "Assets"
+    repo_root = _repository_root_for(manifest_path)
+    if repo_root is not None:
+        errors.extend(audit_gate2_previews(repo_root / "docs" / "ui-previews"))
+        errors.extend(audit_bootstrap_assets(repo_root))
 
     # (a) BackgroundColor parity between the splash and the in-game theme background.
     for elem in root.iter():
@@ -314,6 +390,7 @@ def compute_scorecard(root: Path) -> None:
         ("Docs", "docs/XBOX_LANDMINES.md present", re.compile(r"XBOX_LANDMINES\.md")),
         ("Gate D", "No CoreWindow tearing flags (SyncInterval-only VSync)", re.compile(r"TEARING_FLAG_RE|return false; \}")),
         ("Gate D", "Dashboard scale-200 tile twins (88/150/300/620 set)", re.compile(r"REQUIRED_TILE_ASSETS|scale-200")),
+        ("Gate D", "Gate 2 1080p previews for all setup screens", re.compile(r"REQUIRED_UI_PREVIEWS|gate2-bootstrap\.png")),
         ("Gate D", "Transparent splash measured at alpha 0 (no box edge)", re.compile(r"splash border alpha")),
         ("Gate D", "Frame 0 clears to ThemeTokens bg (zero-flash handoff)", re.compile(r"SetBootstrapClear\(true\)")),
     ]
@@ -323,10 +400,12 @@ def compute_scorecard(root: Path) -> None:
         for fname in filenames:
             fpath = Path(dirpath) / fname
             if fname == "XBOX_LANDMINES.md":
-                found[-1] = True
+                for i, (_, label, _) in enumerate(checks):
+                    if label == "docs/XBOX_LANDMINES.md present": found[i] = True
             if fname == "DESIGN.md":
-                found[-2] = True
-            if fpath.suffix.lower() not in SOURCE_EXTS and fpath.suffix.lower() not in {".yml", ".yaml", ".ps1", ".md"}:
+                for i, (_, label, _) in enumerate(checks):
+                    if label == "Game-adaptive UI DESIGN.md / ThemeTokens": found[i] = True
+            if fpath.suffix.lower() not in SOURCE_EXTS and fpath.suffix.lower() not in {".py", ".yml", ".yaml", ".ps1", ".md"}:
                 continue
             try:
                 text = fpath.read_text(encoding="utf-8", errors="ignore")
@@ -356,6 +435,9 @@ def main() -> int:
     all_errors: list[str] = []
     if scan_root:
         all_errors.extend(audit_sources(scan_root))
+        if (scan_root / "uwp" / "Package.appxmanifest").is_file():
+            all_errors.extend(audit_gate2_previews(scan_root / "docs" / "ui-previews"))
+            all_errors.extend(audit_bootstrap_assets(scan_root))
     if args.manifest:
         all_errors.extend(audit_manifest(args.manifest))
     if args.dumpbin:

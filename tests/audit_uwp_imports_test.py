@@ -257,6 +257,60 @@ class PreflightTearingAndAssetGateTest(unittest.TestCase):
                 self.assertTrue(path.exists(), msg=f"missing {path.name}")
                 self.assertEqual(mod._png_size(path), want, msg=f"{path.name} has the wrong size")
 
+    def test_gate2_previews_are_present_and_1080p(self) -> None:
+        mod = self.mod
+        preview_dir = REPO_ROOT / "docs" / "ui-previews"
+        self.assertEqual(mod.audit_gate2_previews(preview_dir), [])
+        for name in mod.REQUIRED_UI_PREVIEWS:
+            self.assertEqual(mod._png_size(preview_dir / name), (1920, 1080), msg=name)
+
+    def test_gate2_preview_gate_rejects_missing_and_wrong_size_images(self) -> None:
+        mod = self.mod
+        with tempfile.TemporaryDirectory() as temp:
+            preview_dir = pathlib.Path(temp)
+            errors = mod.audit_gate2_previews(preview_dir)
+            self.assertEqual(len(errors), len(mod.REQUIRED_UI_PREVIEWS))
+            for name in mod.REQUIRED_UI_PREVIEWS:
+                header = bytes.fromhex("89504e470d0a1a0a") + struct.pack(">I4sII", 13, b"IHDR", 1920, 1080)
+                (preview_dir / name).write_bytes(header)
+            self.assertEqual(mod.audit_gate2_previews(preview_dir), [])
+            bad = bytes.fromhex("89504e470d0a1a0a") + struct.pack(">I4sII", 13, b"IHDR", 1280, 720)
+            (preview_dir / mod.REQUIRED_UI_PREVIEWS[0]).write_bytes(bad)
+            self.assertTrue(any("expected a 1920x1080" in error for error in mod.audit_gate2_previews(preview_dir)))
+
+    def test_packaged_bootstrap_art_is_present_and_well_sized(self) -> None:
+        mod = self.mod
+        self.assertEqual(mod.audit_bootstrap_assets(REPO_ROOT), [])
+        for name in mod.REQUIRED_BOOTSTRAP_PROMPTS:
+            self.assertEqual(mod._png_size(REPO_ROOT / "uwp" / "Assets" / "icons" / name), (128, 128), msg=name)
+        self.assertEqual(mod._png_size(REPO_ROOT / "uwp" / "Assets" / "SetupBackground.png"), (960, 540))
+        for name in mod.REQUIRED_BOOTSTRAP_FONTS:
+            self.assertGreater((REPO_ROOT / "assets" / "fonts" / name).stat().st_size, 0, msg=name)
+
+    def test_bootstrap_art_gate_rejects_missing_and_wrong_sized_assets(self) -> None:
+        mod = self.mod
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            icon_dir = root / "uwp" / "Assets" / "icons"
+            icon_dir.mkdir(parents=True)
+            font_dir = root / "assets" / "fonts"
+            font_dir.mkdir(parents=True)
+            for name in mod.REQUIRED_BOOTSTRAP_PROMPTS:
+                header = bytes.fromhex("89504e470d0a1a0a") + struct.pack(">I4sII", 13, b"IHDR", 128, 128)
+                (icon_dir / name).write_bytes(header)
+            for name in mod.REQUIRED_BOOTSTRAP_FONTS:
+                (font_dir / name).write_bytes(b"font")
+            bg = root / "uwp" / "Assets" / "SetupBackground.png"
+            bg.write_bytes(bytes.fromhex("89504e470d0a1a0a") + struct.pack(">I4sII", 13, b"IHDR", 960, 540))
+            self.assertEqual(mod.audit_bootstrap_assets(root), [])
+            (icon_dir / mod.REQUIRED_BOOTSTRAP_PROMPTS[0]).unlink()
+            (font_dir / mod.REQUIRED_BOOTSTRAP_FONTS[0]).write_bytes(b"")
+            bg.write_bytes(bytes.fromhex("89504e470d0a1a0a") + struct.pack(">I4sII", 13, b"IHDR", 800, 450))
+            errors = mod.audit_bootstrap_assets(root)
+            self.assertTrue(any("Xbox controller prompt asset is missing" in error for error in errors), msg=str(errors))
+            self.assertTrue(any("font is missing or empty" in error for error in errors), msg=str(errors))
+            self.assertTrue(any("expected a 960x540" in error for error in errors), msg=str(errors))
+
 
 if __name__ == "__main__":
     unittest.main()

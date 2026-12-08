@@ -41,10 +41,23 @@ if(MSVC)
       "${CMAKE_CURRENT_SOURCE_DIR}/uwp_pkg_extract.cpp"
       PROPERTIES COMPILE_OPTIONS "/ZW-")
     file(GLOB _pt_vs_assets "${CMAKE_CURRENT_SOURCE_DIR}/Assets/*.png")
-    target_sources(pt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Package.appxmanifest" ${_pt_vs_assets})
+    file(GLOB _pt_vs_icon_assets "${CMAKE_CURRENT_SOURCE_DIR}/Assets/icons/*.png")
+    set(_pt_vs_fonts
+      "${CMAKE_SOURCE_DIR}/assets/fonts/Cinzel-SemiBold.ttf"
+      "${CMAKE_SOURCE_DIR}/assets/fonts/NotoSans.ttf"
+      "${CMAKE_SOURCE_DIR}/assets/fonts/PT-Body-Sans.ttf"
+      "${CMAKE_SOURCE_DIR}/assets/fonts/PT-Code-Mono.ttf")
+    target_sources(pt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Package.appxmanifest"
+      ${_pt_vs_assets} ${_pt_vs_icon_assets} ${_pt_vs_fonts})
     set_source_files_properties(${_pt_vs_assets} PROPERTIES
       VS_DEPLOYMENT_CONTENT 1
       VS_DEPLOYMENT_LOCATION "Assets")
+    set_source_files_properties(${_pt_vs_icon_assets} PROPERTIES
+      VS_DEPLOYMENT_CONTENT 1
+      VS_DEPLOYMENT_LOCATION "Assets/icons")
+    set_source_files_properties(${_pt_vs_fonts} PROPERTIES
+      VS_DEPLOYMENT_CONTENT 1
+      VS_DEPLOYMENT_LOCATION "fonts")
     set_target_properties(pt PROPERTIES
       VS_GLOBAL_GenerateAppxPackageOnBuild "false"
       VS_GLOBAL_AppxPackageSigningEnabled "false")

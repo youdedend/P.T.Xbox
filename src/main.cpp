@@ -50,6 +50,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -57,6 +58,8 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <utility>
+#include <vector>
 #include <unordered_map>
 
 #include "engine/anim/anim_test.h"
@@ -9782,6 +9785,159 @@ bool WouldOpenWindow(const Options& options) {
 }
 
 #ifdef PT_XBOX_UWP
+enum class XboxSetupPage : uint8_t { Home, Browser, Settings, Diagnostics };
+
+struct XboxFolderEntry {
+    std::filesystem::path path;
+    std::string label;
+    bool is_root = false;
+    bool is_parent = false;
+    bool available = true;
+    bool has_game_data = false;
+    bool game_data_checked = false;
+    bool free_space_known = false;
+    uint64_t free_bytes = 0;
+    uint64_t total_bytes = 0;
+};
+
+struct XboxFolderBrowser {
+    std::filesystem::path current;
+    std::filesystem::path anchor;
+    std::vector<XboxFolderEntry> entries;
+    int selected = 0;
+    bool scroll_pending = true;
+    bool current_has_game_data = false;
+    bool current_free_space_known = false;
+    uint64_t current_free_bytes = 0;
+    uint64_t current_total_bytes = 0;
+    std::string status;
+};
+
+bool XboxHasGameData(const std::filesystem::path& dir) {
+    return !dir.empty() && (pt::uwp::FileExistsFromApp(dir / "pt.dat") ||
+                            (pt::uwp::FileExistsFromApp(dir / "chunk1.psarc") &&
+                             pt::uwp::FileExistsFromApp(dir / "texture.qar")));
+}
+
+std::string XboxStorageSize(uint64_t bytes) {
+    if (bytes >= 1024ull * 1024ull * 1024ull) return std::format("{:.1f} GiB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+    return std::format("{:.0f} MiB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+}
+
+void RefreshXboxFolderBrowser(XboxFolderBrowser& browser) {
+    browser.entries.clear();
+    browser.selected = 0;
+    browser.scroll_pending = true;
+    browser.current_has_game_data = false;
+    browser.current_free_space_known = false;
+    browser.current_free_bytes = 0;
+    browser.current_total_bytes = 0;
+    if (browser.current.empty()) {
+        const auto add_root = [&](std::string label, std::filesystem::path path, bool always_show) {
+            XboxFolderEntry entry;
+            entry.path = std::move(path);
+            entry.label = std::move(label);
+            entry.is_root = true;
+            entry.available = !entry.path.empty() && pt::uwp::DirectoryExistsFromApp(entry.path);
+            if (entry.available) {
+                entry.has_game_data = XboxHasGameData(entry.path);
+                entry.game_data_checked = true;
+                entry.free_space_known = pt::uwp::GetFreeSpaceFromApp(entry.path, &entry.free_bytes, &entry.total_bytes);
+            }
+            if (entry.available || always_show) browser.entries.push_back(std::move(entry));
+        };
+
+        const std::filesystem::path local_state = pt::uwp::LocalStateFolder();
+        add_root("LocalState - app storage", local_state, true);
+        add_root("D:\\ - removable storage", std::filesystem::path("D:\\"), true);
+        add_root("E:\\ - removable storage", std::filesystem::path("E:\\"), true);
+        for (char drive = 'F'; drive <= 'Z'; ++drive) {
+            const std::string root = std::format("{}:\\", drive);
+            add_root(std::format("{}:\\ - storage", drive), std::filesystem::path(root), false);
+        }
+        return;
+    }
+
+    browser.current_has_game_data = XboxHasGameData(browser.current);
+    browser.current_free_space_known = pt::uwp::GetFreeSpaceFromApp(browser.current, &browser.current_free_bytes, &browser.current_total_bytes);
+    if (browser.current != browser.anchor) {
+        XboxFolderEntry parent;
+        parent.label = "..  Parent folder";
+        parent.is_parent = true;
+        browser.entries.push_back(std::move(parent));
+    }
+
+    bool directories_only = true;
+    std::vector<std::filesystem::path> folders = pt::uwp::ListDirectoryFromApp(browser.current, &directories_only);
+    std::sort(folders.begin(), folders.end(), [](const auto& a, const auto& b) {
+        std::string left = pt::os::PathToUtf8(a.filename());
+        std::string right = pt::os::PathToUtf8(b.filename());
+        std::transform(left.begin(), left.end(), left.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        std::transform(right.begin(), right.end(), right.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return left < right;
+    });
+    for (std::filesystem::path& path : folders) {
+        XboxFolderEntry entry;
+        entry.label = pt::os::PathToUtf8(path.filename());
+        entry.path = std::move(path);
+        browser.entries.push_back(std::move(entry));
+    }
+}
+
+void XboxBrowserBack(XboxFolderBrowser& browser) {
+    browser.status.clear();
+    if (browser.current.empty()) return;
+    if (browser.current == browser.anchor) {
+        browser.current.clear();
+        browser.anchor.clear();
+    } else {
+        const std::filesystem::path parent = browser.current.parent_path();
+        browser.current = parent.empty() ? browser.anchor : parent;
+    }
+    RefreshXboxFolderBrowser(browser);
+}
+
+bool XboxBrowserEnter(XboxFolderBrowser& browser) {
+    if (browser.entries.empty() || browser.selected < 0 || browser.selected >= static_cast<int>(browser.entries.size())) return false;
+    const XboxFolderEntry& entry = browser.entries[static_cast<size_t>(browser.selected)];
+    if (entry.is_parent) {
+        XboxBrowserBack(browser);
+        return true;
+    }
+    if (!entry.available || entry.path.empty() || !pt::uwp::DirectoryExistsFromApp(entry.path)) {
+        browser.status = "This storage location is not available right now.";
+        return false;
+    }
+    if (entry.is_root) browser.anchor = entry.path;
+    browser.current = entry.path;
+    browser.status.clear();
+    RefreshXboxFolderBrowser(browser);
+    return true;
+}
+
+std::filesystem::path XboxBrowserSelection(const XboxFolderBrowser& browser) {
+    if (!browser.entries.empty() && browser.selected >= 0 && browser.selected < static_cast<int>(browser.entries.size())) {
+        const XboxFolderEntry& entry = browser.entries[static_cast<size_t>(browser.selected)];
+        if (!entry.is_parent && entry.available && !entry.path.empty() && entry.game_data_checked && entry.has_game_data) return entry.path;
+    }
+    if (!browser.current.empty() && browser.current_has_game_data) return browser.current;
+    return {};
+}
+
+void MoveXboxSelection(int& selected, size_t count, int direction) {
+    if (count == 0) {
+        selected = 0;
+        return;
+    }
+    const int n = static_cast<int>(count);
+    selected = (selected + direction + n) % n;
+}
+
+int NextXboxSetupPage(int current, int direction) {
+    constexpr int kPages = 3;
+    return (current + direction + kPages) % kPages;
+}
+
 int RunXboxUwpMainImpl(int argc, char** argv) {
     pt::uwp::BootLog("pt_xbox_main enter / RunXboxUwpMain enter");
     const auto boot_t0 = std::chrono::steady_clock::now();
@@ -9906,6 +10062,10 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     // Phase 2: Initialize LocalState logging, LAN TCP log streaming, settings, and input/audio devices.
     const std::filesystem::path user_dir = UserDataDir();
     pt::uwp::CreateDirectoriesFromApp(user_dir);
+    uint64_t local_state_free_bytes = 0;
+    uint64_t local_state_total_bytes = 0;
+    const bool local_state_space_known =
+        pt::uwp::GetFreeSpaceFromApp(user_dir, &local_state_free_bytes, &local_state_total_bytes);
     std::filesystem::path boot_guard_path = user_dir / "boot_guard.flag";
     bool safe_mode = pt::uwp::FileExistsFromApp(boot_guard_path);
 #ifdef PT_XBOX_UWP
@@ -10030,6 +10190,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         std::atomic<bool> cancel_worker{false};
 
         auto launch_worker = [&]() {
+            cancel_worker.store(false, std::memory_order_release);
             worker_done.store(false, std::memory_order_release);
             return std::thread([&]() {
                 pt::uwp::BootstrapResult r = pt::uwp::BootstrapGameAssets(
@@ -10049,24 +10210,118 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         std::thread worker = launch_worker();
         auto last_rescan = std::chrono::steady_clock::now();
         bool first_status_frame = true;
-        // Automatic retry cadence while no game files exist yet; also the "still waiting" log beat.
         constexpr auto kRescanInterval = std::chrono::seconds(15);
         auto next_waiting_log = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-        // Bootstrap menu actions and state (10-foot UI).
-        bool picker_requested = false;
+        XboxSetupPage page = XboxSetupPage::Home;
+        XboxFolderBrowser browser;
+        int home_selection = 0;
+        int settings_selection = 0;
         bool manual_rescan = false;
+        bool rescan_pending = false;
         std::filesystem::path chosen_dir;
-        std::string picker_status;
-        // A folder chosen in a previous session is honoured without rescanning every drive.
+        std::string setup_status;
+        std::optional<std::filesystem::path> pending_folder;
+
         if (const std::filesystem::path preferred = pt::uwp::LoadPreferredGameDir(); !preferred.empty()) {
             if (pt::uwp::DirectoryExistsFromApp(preferred)) {
                 chosen_dir = preferred;
-                picker_status = "Using the folder saved last time.";
+                setup_status = "Using the folder saved last time.";
                 pt::uwp::BootLog("bootstrap: using saved game folder " + pt::os::PathToUtf8(preferred));
             } else {
                 pt::uwp::BootLog("bootstrap: saved game folder is gone: " + pt::os::PathToUtf8(preferred));
             }
         }
+
+        const auto open_browser = [&]() {
+            browser.current.clear();
+            browser.anchor.clear();
+            browser.status.clear();
+            RefreshXboxFolderBrowser(browser);
+            page = XboxSetupPage::Browser;
+        };
+        const auto finalize_folder = [&](const std::filesystem::path& selected) {
+            chosen_dir = selected;
+            const bool saved = pt::uwp::SavePreferredGameDir(selected);
+            pt::uwp::BootstrapResult selected_result{};
+            selected_result.ok = true;
+            selected_result.game_dir = selected;
+            selected_result.source_description = "Selected in storage browser";
+            {
+                std::lock_guard<std::mutex> lk(progress_mu);
+                boot_res = std::move(selected_result);
+                progress.stage = "Game data ready";
+                progress.detail = pt::os::PathToUtf8(selected);
+                progress.done = progress.total = 1;
+            }
+            cancel_worker.store(false, std::memory_order_release);
+            worker_done.store(true, std::memory_order_release);
+            setup_status = saved ? "Folder saved. Starting P.T. game data..." : "Folder is ready, but its preference could not be saved.";
+            page = XboxSetupPage::Home;
+            pt::uwp::BootLog("bootstrap: selected game folder " + pt::os::PathToUtf8(selected));
+        };
+        const auto choose_browser_folder = [&]() {
+            const std::filesystem::path selected = XboxBrowserSelection(browser);
+            if (selected.empty()) {
+                browser.status = "Choose a folder containing pt.dat or chunk1.psarc and texture.qar.";
+                return;
+            }
+            if (!pt::uwp::DirectoryExistsFromApp(selected) || !XboxHasGameData(selected)) {
+                browser.status = "Game data is no longer available in that folder. Refresh the list and try again.";
+                return;
+            }
+            if (worker.joinable() && !worker_done.load(std::memory_order_acquire)) {
+                pending_folder = selected;
+                cancel_worker.store(true, std::memory_order_release);
+                browser.status = "Stopping the automatic scan before opening this folder...";
+                return;
+            }
+            if (worker.joinable()) worker.join();
+            finalize_folder(selected);
+        };
+        const auto page_index = [&]() {
+            if (page == XboxSetupPage::Settings) return 1;
+            if (page == XboxSetupPage::Diagnostics) return 2;
+            return 0;
+        };
+        const auto change_page = [&](int direction) {
+            if (page == XboxSetupPage::Browser) return;
+            const int next = NextXboxSetupPage(page_index(), direction);
+            page = next == 0 ? XboxSetupPage::Home : next == 1 ? XboxSetupPage::Settings : XboxSetupPage::Diagnostics;
+        };
+        const auto activate_home = [&]() {
+            switch (home_selection) {
+            case 0: open_browser(); break;
+            case 1: manual_rescan = true; break;
+            case 2: page = XboxSetupPage::Settings; break;
+            case 3: page = XboxSetupPage::Diagnostics; break;
+            default: quit_requested = true; break;
+            }
+        };
+        const auto save_setting = [&]() {
+            const bool saved = !app.settings_path.empty() && pt::SaveAppSettings(app.settings_path, app.settings);
+            setup_status = saved ? "Setting saved to this console." : "The setting changed for this run but could not be saved.";
+        };
+        const auto toggle_setting = [&](int index) {
+            if (index == 0) {
+                app.settings.display.vsync = !app.settings.display.vsync;
+                app.options.vsync = app.settings.display.vsync;
+                app.renderer.SetVsync(app.settings.display.vsync);
+            } else if (index == 1) {
+                if (safe_mode) {
+                    setup_status = "HDR stays off during Safe Mode recovery; the saved preference is unchanged.";
+                    return;
+                }
+                if (!hdmi.hdr_active) {
+                    setup_status = "HDR is not available on the current display.";
+                    return;
+                }
+                app.settings.display.hdr = !app.settings.display.hdr;
+                app.renderer.SetHdr(app.settings.display.hdr && hdmi.hdr_active);
+            } else if (index == 2) {
+                app.settings.input.rumble = !app.settings.input.rumble;
+            }
+            save_setting();
+        };
 
         while (!quit_requested) {
             pt::uwp::PumpCoreWindowEvents();
@@ -10076,59 +10331,85 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 if (ev.type == SDL_EVENT_QUIT) {
                     quit_requested = true;
                 } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                    // (A) choose a folder, (X) rescan, (B) exit -- the buttons the menu shows.
-                    if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) {
-                        picker_requested = true;
-                    } else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) {
-                        manual_rescan = true;
-                    } else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) {
-                        quit_requested = true;
+                    const SDL_GamepadButton button = ev.gbutton.button;
+                    if (page == XboxSetupPage::Browser) {
+                        if (button == SDL_GAMEPAD_BUTTON_DPAD_UP) {
+                            MoveXboxSelection(browser.selected, browser.entries.size(), -1);
+                            browser.scroll_pending = true;
+                        } else if (button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
+                            MoveXboxSelection(browser.selected, browser.entries.size(), 1);
+                            browser.scroll_pending = true;
+                        }
+                        else if (button == SDL_GAMEPAD_BUTTON_SOUTH) XboxBrowserEnter(browser);
+                        else if (button == SDL_GAMEPAD_BUTTON_NORTH) choose_browser_folder();
+                        else if (button == SDL_GAMEPAD_BUTTON_WEST) {
+                            RefreshXboxFolderBrowser(browser);
+                            browser.status = "Folder list refreshed.";
+                        } else if (button == SDL_GAMEPAD_BUTTON_EAST) {
+                            if (browser.current.empty()) page = XboxSetupPage::Home;
+                            else XboxBrowserBack(browser);
+                        }
+                    } else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
+                        const int direction = button == SDL_GAMEPAD_BUTTON_DPAD_UP ? -1 : 1;
+                        if (page == XboxSetupPage::Home) MoveXboxSelection(home_selection, 5, direction);
+                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 3, direction);
+                    } else if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
+                        change_page(-1);
+                    } else if (button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+                        change_page(1);
+                    } else if (button == SDL_GAMEPAD_BUTTON_SOUTH) {
+                        if (page == XboxSetupPage::Home) activate_home();
+                        else if (page == XboxSetupPage::Settings) toggle_setting(settings_selection);
+                    } else if (button == SDL_GAMEPAD_BUTTON_WEST) {
+                        if (page == XboxSetupPage::Home) manual_rescan = true;
+                        else if (page == XboxSetupPage::Diagnostics) pt::uwp::BootLog("diagnostics: refresh requested");
+                    } else if (button == SDL_GAMEPAD_BUTTON_EAST) {
+                        if (page == XboxSetupPage::Home) quit_requested = true;
+                        else page = XboxSetupPage::Home;
                     }
                 } else if (ev.type == SDL_EVENT_KEY_DOWN) {
-                    if (ev.key.key == SDLK_RETURN) picker_requested = true;
-                    else if (ev.key.key == SDLK_R) manual_rescan = true;
-                    else if (ev.key.key == SDLK_ESCAPE) quit_requested = true;
+                    const SDL_Keycode key = ev.key.key;
+                    if (page == XboxSetupPage::Browser) {
+                        if (key == SDLK_UP) {
+                            MoveXboxSelection(browser.selected, browser.entries.size(), -1);
+                            browser.scroll_pending = true;
+                        } else if (key == SDLK_DOWN) {
+                            MoveXboxSelection(browser.selected, browser.entries.size(), 1);
+                            browser.scroll_pending = true;
+                        }
+                        else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) XboxBrowserEnter(browser);
+                        else if (key == SDLK_y) choose_browser_folder();
+                        else if (key == SDLK_r) {
+                            RefreshXboxFolderBrowser(browser);
+                            browser.status = "Folder list refreshed.";
+                        } else if (key == SDLK_BACKSPACE || key == SDLK_ESCAPE) {
+                            if (browser.current.empty()) page = XboxSetupPage::Home;
+                            else XboxBrowserBack(browser);
+                        }
+                    } else if (key == SDLK_UP || key == SDLK_DOWN) {
+                        const int direction = key == SDLK_UP ? -1 : 1;
+                        if (page == XboxSetupPage::Home) MoveXboxSelection(home_selection, 5, direction);
+                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 3, direction);
+                    } else if (key == SDLK_TAB) {
+                        change_page((ev.key.mod & SDL_KMOD_SHIFT) != 0 ? -1 : 1);
+                    } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) {
+                        if (page == XboxSetupPage::Home) activate_home();
+                        else if (page == XboxSetupPage::Settings) toggle_setting(settings_selection);
+                    } else if (key == SDLK_r) {
+                        if (page == XboxSetupPage::Home) manual_rescan = true;
+                        else if (page == XboxSetupPage::Diagnostics) pt::uwp::BootLog("diagnostics: refresh requested");
+                    } else if (key == SDLK_ESCAPE) {
+                        if (page == XboxSetupPage::Home) quit_requested = true;
+                        else page = XboxSetupPage::Home;
+                    }
                 }
             }
 
-            // (A) Folder picker: brokered through CoreWindow, so it is requested from the frame
-            // loop (the UI thread) and completed here before the next scan.
-            if (picker_requested) {
-                picker_requested = false;
-                pt::uwp::BootLog("bootstrap: opening the folder picker (A)");
-                std::string picker_error;
-                const std::filesystem::path picked = pt::uwp::PickGameFolder(&picker_error);
-                if (picked.empty()) {
-                    picker_status = "Folder picker: " + (picker_error.empty() ? std::string("cancelled") : picker_error);
-                    pt::uwp::BootLog("bootstrap: " + picker_status);
-                } else {
-                    chosen_dir = picked;
-                    picker_status = "Saved. Checking the folder for P.T. game data...";
-                    pt::uwp::BootLog("bootstrap: picked " + pt::os::PathToUtf8(picked));
-                    // Accept the choice only when it really holds game data.
-                    if (worker.joinable()) worker.join();
-                    pt::uwp::BootstrapResult picked_res{};
-                    const bool has_files = pt::uwp::FileExistsFromApp(picked / "pt.dat") ||
-                                           (pt::uwp::FileExistsFromApp(picked / "chunk1.psarc") &&
-                                            pt::uwp::FileExistsFromApp(picked / "texture.qar"));
-                    if (has_files) {
-                        picked_res.ok = true;
-                        picked_res.game_dir = picked;
-                        picked_res.source_description = "Chosen folder";
-                        {
-                            std::lock_guard<std::mutex> lk(progress_mu);
-                            boot_res = picked_res;
-                        }
-                        pt::uwp::SavePreferredGameDir(picked);
-                        picker_status = "Chosen folder has the game data.";
-                        worker_done.store(true, std::memory_order_release);
-                    } else {
-                        picker_status = "That folder has no chunk1.psarc + texture.qar (or pt.dat). Picking again...";
-                        pt::uwp::BootLog("bootstrap: chosen folder rejected: " + pt::os::PathToUtf8(picked));
-                        worker_done.store(false, std::memory_order_release);
-                        worker = launch_worker();
-                    }
-                }
+            if (pending_folder && worker_done.load(std::memory_order_acquire)) {
+                if (worker.joinable()) worker.join();
+                const std::filesystem::path selected = *pending_folder;
+                pending_folder.reset();
+                finalize_folder(selected);
             }
 
             if (manual_rescan) {
@@ -10137,6 +10418,11 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     if (worker.joinable()) worker.join();
                     last_rescan = std::chrono::steady_clock::now();
                     worker = launch_worker();
+                    setup_status = "Searching LocalState, USB storage and DevelopmentFiles...";
+                } else {
+                    rescan_pending = true;
+                    cancel_worker.store(true, std::memory_order_release);
+                    setup_status = "Stopping the current scan before starting a fresh search...";
                 }
             }
 
@@ -10149,63 +10435,65 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 }
                 if (snap.ok && !snap.game_dir.empty()) {
                     game_dir = snap.game_dir;
-                    // Remember the folder so the next boot skips the scan entirely.
                     if (pt::uwp::LoadPreferredGameDir() != game_dir) pt::uwp::SavePreferredGameDir(game_dir);
                     pt::LogInfo("uwp: game assets ready at {} ({})", pt::os::PathToUtf8(game_dir), snap.source_description);
                     break;
                 }
                 const auto now = std::chrono::steady_clock::now();
-                // An automatic rescan every 3 s re-walked every drive forever and buried the log in
-                // identical "nothing found" lines. Back off to 15 s and stop logging repeats: the
-                // status screen already shows the last result, and (A) rescans on demand.
-                const auto since_last = now - last_rescan;
-                if (since_last > kRescanInterval) {
+                if (rescan_pending && !pending_folder) {
+                    rescan_pending = false;
+                    last_rescan = now;
+                    worker = launch_worker();
+                    setup_status = "Searching LocalState, USB storage and DevelopmentFiles...";
+                } else if (now - last_rescan > kRescanInterval && !pending_folder) {
                     last_rescan = now;
                     worker = launch_worker();
                 }
             }
 
-            // Heartbeat: proves the render/event loop is alive and says what the scan is showing,
-            // so "150 s of nothing in the log" can never again be ambiguous.
             if (std::chrono::steady_clock::now() >= next_waiting_log) {
                 next_waiting_log = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-                pt::uwp::BootstrapProgress hb;
+                pt::uwp::BootstrapProgress heartbeat;
                 {
                     std::lock_guard<std::mutex> lk(progress_mu);
-                    hb = progress;
+                    heartbeat = progress;
                 }
                 char beat[384];
                 _snprintf_s(beat, sizeof(beat), _TRUNCATE,
                             "bootstrap: still waiting at %.1f s - stage=\"%s\" detail=\"%s\" device_objects_state=%d",
                             std::chrono::duration<double>(std::chrono::steady_clock::now() - boot_t0).count(),
-                            hb.stage.c_str(), hb.detail.c_str(), app.renderer.ImGuiDeviceObjectsState());
+                            heartbeat.stage.c_str(), heartbeat.detail.c_str(), app.renderer.ImGuiDeviceObjectsState());
                 pt::uwp::BootLog(beat);
             }
 
             if (first_status_frame) {
-                // The first status frame renders the bootstrap window's texture path; a crash
-                // here is ImGui/D3D12, not the asset scan, so it gets its own breadcrumb.
                 pt::uwp::BootLogStep("startup: first bootstrap status frame (BeginFrame + ImGui)");
-                // A pure-black TV is ambiguous (nothing presented vs everything drawn black), so
-                // the status screen clears to a visible dark slate from here on.
                 app.renderer.SetBootstrapClear(true);
             }
             if (app.renderer.BeginFrame(true)) {
-                // renderer.ImGuiNewFrame() is what creates the D3D12 device objects (root
-                // signatures, PSOs, the texture-upload command list) lazily on first use.
-                // Without it every RenderDrawData() call no-ops: 60 FPS of black screen.
                 app.renderer.ImGuiNewFrame();
                 ImGui_ImplSDL3_NewFrame();
                 ImGui::NewFrame();
 
+                pt::ui::DrawXboxForestBackground();
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
                 const float ui_scale = std::clamp(vp->WorkSize.y / 1080.0f, 1.0f, 2.5f);
+                const float margin_x = vp->WorkSize.x * pt::ui::ThemeTokens::safe_margin_x;
+                const float margin_y = vp->WorkSize.y * pt::ui::ThemeTokens::safe_margin_y;
+                const float content_w = vp->WorkSize.x - 2.0f * margin_x;
+                const float header_h = 62.0f * ui_scale;
+                const float footer_h = 62.0f * ui_scale;
+                const float footer_y = vp->WorkSize.y - margin_y - footer_h;
+                const float body_y = margin_y + header_h;
+                const float body_h = std::max(240.0f, footer_y - body_y - 12.0f * ui_scale);
+                const ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                                                      ImGuiWindowFlags_NoBackground;
                 ImGui::SetNextWindowPos(vp->WorkPos);
                 ImGui::SetNextWindowSize(vp->WorkSize);
-                ImGui::PushStyleColor(ImGuiCol_WindowBg, pt::ui::ThemeTokens::background);
-                ImGui::Begin("##XboxBootstrap", nullptr,
-                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                                 ImGuiWindowFlags_NoBringToFrontOnFocus);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+                ImGui::Begin("##XboxBootstrap", nullptr, window_flags);
                 ImGui::SetWindowFontScale(ui_scale);
 
                 pt::uwp::BootstrapProgress p_snap;
@@ -10217,115 +10505,374 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     r_snap = boot_res;
                 }
 
-                // 10-foot layout inside the TV safe area (5% margin, ThemeTokens::safe_margin_*).
-                // ASCII-only punctuation on purpose: this text must survive any font fallback.
-                const float margin_x = vp->WorkSize.x * pt::ui::ThemeTokens::safe_margin_x;
-                const float margin_y = vp->WorkSize.y * pt::ui::ThemeTokens::safe_margin_y;
-                const float content_w = vp->WorkSize.x - margin_x * 2.0f;
                 ImGui::SetCursorPos(ImVec2(margin_x, margin_y));
-                ImGui::BeginChild("##BootstrapBox", ImVec2(content_w, vp->WorkSize.y - margin_y * 2.0f), false);
-
-                ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::text);
-                ImGui::TextUnformatted("P.T.  -  Xbox Series X|S (DirectX 12)");
-                ImGui::PopStyleColor();
-                ImGui::Spacing();
-                ImGui::Separator();
-                ImGui::Spacing();
-
-                const float body_px = pt::ui::ThemeTokens::minimum_body_px_at_1080p;
-                ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
-                ImGui::TextUnformatted("P.T. needs its game data. Nothing is copied or uploaded by this screen.");
-                ImGui::PopStyleColor();
-                ImGui::Spacing();
-                ImGui::Spacing();
-
-                if (!is_done) {
-                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent);
-                    ImGui::TextUnformatted(p_snap.stage.c_str());
-                    ImGui::PopStyleColor();
-                    if (!p_snap.detail.empty()) {
-                        ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
-                        ImGui::TextWrapped("%s", p_snap.detail.c_str());
+                pt::ui::PushXboxHeaderFont();
+                ImGui::TextUnformatted("P.T.");
+                pt::ui::PopXboxHeaderFont();
+                ImGui::SameLine(0.0f, 22.0f * ui_scale);
+                ImGui::TextColored(pt::ui::ThemeTokens::muted_text, "XBOX SERIES X|S  /  SETUP");
+                ImGui::SameLine(0.0f, 36.0f * ui_scale);
+                if (page == XboxSetupPage::Browser) {
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "STORAGE BROWSER");
+                } else {
+                    const std::array<std::pair<const char*, XboxSetupPage>, 3> pages = {{{"HOME", XboxSetupPage::Home},
+                                                                                          {"SETTINGS", XboxSetupPage::Settings},
+                                                                                          {"DIAGNOSTICS", XboxSetupPage::Diagnostics}}};
+                    for (const auto& tab : pages) {
+                        if (tab.second == page) ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent_hover);
+                        else ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
+                        if (ImGui::SmallButton(tab.first)) page = tab.second;
                         ImGui::PopStyleColor();
+                        ImGui::SameLine(0.0f, 10.0f * ui_scale);
                     }
-                    ImGui::Spacing();
-                    const float frac = p_snap.total > 0 ? static_cast<float>(double(p_snap.done) / double(p_snap.total)) : 0.0f;
-                    ImGui::ProgressBar(frac, ImVec2(-1.0f, body_px * 0.9f));
-                } else if (!r_snap.ok) {
-                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::danger);
-                    ImGui::TextUnformatted("Game data not found");
-                    ImGui::PopStyleColor();
-                    ImGui::Spacing();
+                }
 
-                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::text);
-                    ImGui::TextUnformatted("Looked in:");
-                    ImGui::PopStyleColor();
-                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
-                    ImGui::TextWrapped("  %s", pt::os::PathToUtf8(user_dir).c_str());
-                    ImGui::TextWrapped("  D:\\ .. Z:\\ ,  <drive>\\DevelopmentFiles,  and  <drive>\\PT  (3 levels deep)");
-                    ImGui::PopStyleColor();
-                    ImGui::Spacing();
+                ImGui::SetCursorPos(ImVec2(margin_x, body_y));
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28.0f * ui_scale, 24.0f * ui_scale));
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, pt::ui::ThemeTokens::surface);
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.38f, 0.31f, 0.22f, 0.78f));
+                ImGui::BeginChild("##BootstrapContent", ImVec2(content_w, body_h), true);
 
-                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::text);
-                    ImGui::TextUnformatted("A game folder contains these two files:");
-                    ImGui::PopStyleColor();
+                if (page == XboxSetupPage::Home) {
+                    const float left_w = content_w * 0.62f;
+                    ImGui::BeginChild("##HomeActions", ImVec2(left_w, -1.0f), true);
                     ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent);
-                    ImGui::TextWrapped("  chunk1.psarc   +   texture.qar");
+                    ImGui::TextUnformatted("THE HALLWAY IS WAITING");
                     ImGui::PopStyleColor();
-                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
-                    ImGui::TextUnformatted("  (or a single pt.dat, or a PS4 .pkg to extract)");
-                    ImGui::PopStyleColor();
+                    pt::ui::PushXboxHeaderFont();
+                    ImGui::TextUnformatted("Find your game data.");
+                    pt::ui::PopXboxHeaderFont();
+                    ImGui::Spacing();
+                    ImGui::TextWrapped("Browse LocalState or removable storage. Your game files stay on this console or USB drive.");
+                    ImGui::Spacing();
+                    ImGui::TextDisabled("A game-data folder contains pt.dat, or chunk1.psarc and texture.qar.");
                     ImGui::Spacing();
                     ImGui::Separator();
                     ImGui::Spacing();
-
-                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
-                    ImGui::TextWrapped("Upload with Xbox Device Portal:  User Folders -> LocalAppData -> P.T.Xbox -> LocalState, "
-                                       "or drop the folder on a USB drive or in D:\\DevelopmentFiles.");
-                    ImGui::PopStyleColor();
+                    static constexpr const char* home_actions[] = {"Browse storage for game data", "Rescan storage", "Settings",
+                                                                   "Diagnostics", "Exit P.T."};
+                    const float action_w = std::max(0.0f, ImGui::GetContentRegionAvail().x);
+                    for (int i = 0; i < static_cast<int>(std::size(home_actions)); ++i) {
+                        if (ImGui::Selectable(home_actions[i], home_selection == i, 0, ImVec2(action_w, 58.0f * ui_scale))) {
+                            home_selection = i;
+                            activate_home();
+                        }
+                    }
+                    ImGui::EndChild();
+                    ImGui::SameLine(0.0f, 18.0f * ui_scale);
+                    ImGui::BeginChild("##HomeStatus", ImVec2(-1.0f, -1.0f), true);
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "SETUP STATUS");
                     ImGui::Spacing();
+                    if (!is_done) {
+                        ImGui::TextUnformatted("Searching connected storage...");
+                        ImGui::Spacing();
+                        ImGui::TextColored(pt::ui::ThemeTokens::text, "%s", p_snap.stage.c_str());
+                        if (!p_snap.detail.empty()) {
+                            ImGui::Spacing();
+                            ImGui::PushXboxMonoFont();
+                            ImGui::TextWrapped("%s", p_snap.detail.c_str());
+                            ImGui::PopXboxMonoFont();
+                        }
+                        ImGui::Spacing();
+                        const float fraction = p_snap.total ? static_cast<float>(static_cast<double>(p_snap.done) / p_snap.total) : 0.0f;
+                        ImGui::ProgressBar(fraction, ImVec2(-1.0f, 22.0f * ui_scale));
+                    } else if (r_snap.ok) {
+                        ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "Game data found");
+                        ImGui::Spacing();
+                        pt::ui::PushXboxMonoFont();
+                        ImGui::TextWrapped("%s", pt::os::PathToUtf8(r_snap.game_dir).c_str());
+                        pt::ui::PopXboxMonoFont();
+                        ImGui::TextDisabled("Starting the game...");
+                    } else {
+                        ImGui::TextColored(pt::ui::ThemeTokens::danger, "No game data found yet.");
+                        ImGui::Spacing();
+                        ImGui::TextWrapped("Search checked LocalState, removable drives and Device Portal DevelopmentFiles. Browse to any folder; its name does not matter.");
+                    }
+                    if (!chosen_dir.empty()) {
+                        ImGui::Spacing();
+                        ImGui::Separator();
+                        ImGui::Spacing();
+                        ImGui::TextDisabled("Saved folder");
+                        pt::ui::PushXboxMonoFont();
+                        ImGui::TextWrapped("%s", pt::os::PathToUtf8(chosen_dir).c_str());
+                        pt::ui::PopXboxMonoFont();
+                    }
+                    if (!setup_status.empty()) {
+                        ImGui::Spacing();
+                        ImGui::TextWrapped("%s", setup_status.c_str());
+                    }
                     ImGui::Spacing();
-                }
-
-                // Controller actions. Keyboard equivalents keep desktop/diagnostic runs usable.
-                ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::text);
-                if (ImGui::Button("(A)  Choose Game Folder", ImVec2(content_w * 0.46f, body_px * 2.2f))) {
-                    picker_requested = true;
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("(X)  Rescan USB and DevelopmentFiles", ImVec2(content_w * 0.46f, body_px * 2.2f))) {
-                    manual_rescan = true;
-                }
-                ImGui::Spacing();
-                if (ImGui::Button(worker_done.load(std::memory_order_acquire) ? "(B)  Exit"
-                                                                            : "(B)  Cancel and Exit",
-                                  ImVec2(content_w * 0.46f, body_px * 2.2f))) {
-                    quit_requested = true;
-                }
-                ImGui::PopStyleColor();
-
-                if (!chosen_dir.empty()) {
+                    ImGui::Separator();
                     ImGui::Spacing();
-                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent);
-                    ImGui::TextWrapped("Selected: %s", pt::os::PathToUtf8(chosen_dir).c_str());
-                    ImGui::PopStyleColor();
-                }
-                if (!picker_status.empty()) {
+                    ImGui::TextDisabled("Files are read from their selected location. Nothing is uploaded or removed by this screen.");
+                    ImGui::EndChild();
+                } else if (page == XboxSetupPage::Browser) {
+                    const float list_w = content_w * 0.68f;
+                    ImGui::BeginChild("##FolderList", ImVec2(list_w, -1.0f), true);
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, browser.current.empty() ? "STORAGE ROOTS" : "FOLDERS");
                     ImGui::Spacing();
-                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
-                    ImGui::TextWrapped("%s", picker_status.c_str());
-                    ImGui::PopStyleColor();
+                    ImGui::PushXboxMonoFont();
+                    ImGui::TextWrapped("%s", browser.current.empty() ? "Choose a location" : pt::os::PathToUtf8(browser.current).c_str());
+                    ImGui::PopXboxMonoFont();
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    ImGui::Spacing();
+                    if (browser.entries.empty()) {
+                        ImGui::TextDisabled(browser.current.empty() ? "No storage locations are available." : "No subfolders are visible here.");
+                    } else {
+                        const float row_height = 54.0f * ui_scale;
+                        if (browser.scroll_pending) {
+                            const float visible_height = std::max(1.0f, ImGui::GetWindowHeight() - ImGui::GetCursorPosY());
+                            const float target_y = ImGui::GetCursorPosY() + browser.selected * row_height - visible_height * 0.45f;
+                            ImGui::SetScrollY(std::max(0.0f, target_y));
+                            browser.scroll_pending = false;
+                        }
+                        ImGuiListClipper clipper;
+                        clipper.Begin(static_cast<int>(browser.entries.size()), row_height);
+                        while (clipper.Step()) {
+                            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                                XboxFolderEntry& entry = browser.entries[static_cast<size_t>(i)];
+                                if (!entry.game_data_checked && !entry.is_parent && !entry.path.empty()) {
+                                    entry.has_game_data = XboxHasGameData(entry.path);
+                                    entry.game_data_checked = true;
+                                }
+                                ImGui::PushID(i);
+                                const float badge_width = 220.0f * ui_scale;
+                                const float label_width = std::max(100.0f, ImGui::GetContentRegionAvail().x - badge_width);
+                                const bool clicked = ImGui::Selectable(entry.label.c_str(), browser.selected == i, 0,
+                                                                       ImVec2(label_width, row_height));
+                                if (clicked) browser.selected = i;
+                                ImGui::SameLine(0.0f, 12.0f * ui_scale);
+                                if (entry.is_parent) {
+                                    ImGui::TextDisabled("UP");
+                                } else if (!entry.available) {
+                                    ImGui::TextDisabled("NOT AVAILABLE");
+                                } else if (entry.has_game_data) {
+                                    ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "GAME DATA");
+                                } else if (entry.is_root && entry.free_space_known) {
+                                    ImGui::TextDisabled("%s free", XboxStorageSize(entry.free_bytes).c_str());
+                                } else if (entry.is_root) {
+                                    ImGui::TextDisabled("STORAGE");
+                                } else {
+                                    ImGui::TextDisabled("FOLDER");
+                                }
+                                ImGui::PopID();
+                            }
+                        }
+                    }
+                    ImGui::EndChild();
+                    ImGui::SameLine(0.0f, 18.0f * ui_scale);
+                    ImGui::BeginChild("##FolderDetails", ImVec2(-1.0f, -1.0f), true);
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "FOLDER DETAILS");
+                    ImGui::Spacing();
+                    const XboxFolderEntry* selected_entry =
+                        browser.selected >= 0 && browser.selected < static_cast<int>(browser.entries.size())
+                            ? &browser.entries[static_cast<size_t>(browser.selected)]
+                            : nullptr;
+                    if (selected_entry && !selected_entry->is_parent) {
+                        ImGui::TextUnformatted(selected_entry->label.c_str());
+                        ImGui::Spacing();
+                        pt::ui::PushXboxMonoFont();
+                        ImGui::TextWrapped("%s", pt::os::PathToUtf8(selected_entry->path).c_str());
+                        pt::ui::PopXboxMonoFont();
+                        if (!selected_entry->available) {
+                            ImGui::TextColored(pt::ui::ThemeTokens::danger, "Storage is not mounted.");
+                        } else if (selected_entry->has_game_data) {
+                            ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "P.T. game data is here.");
+                        } else {
+                            ImGui::TextDisabled("Open the folder to inspect its contents.");
+                        }
+                        if (selected_entry->free_space_known) {
+                            ImGui::Spacing();
+                            ImGui::Text("Free space: %s", XboxStorageSize(selected_entry->free_bytes).c_str());
+                            ImGui::Text("Capacity: %s", XboxStorageSize(selected_entry->total_bytes).c_str());
+                        }
+                    } else if (!browser.current.empty()) {
+                        ImGui::TextUnformatted("Current folder");
+                        ImGui::Spacing();
+                        pt::ui::PushXboxMonoFont();
+                        ImGui::TextWrapped("%s", pt::os::PathToUtf8(browser.current).c_str());
+                        pt::ui::PopXboxMonoFont();
+                        if (browser.current_has_game_data) ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "P.T. game data is here.");
+                        else ImGui::TextDisabled("No game files in this folder yet.");
+                        if (browser.current_free_space_known) {
+                            ImGui::Spacing();
+                            ImGui::Text("Free space: %s", XboxStorageSize(browser.current_free_bytes).c_str());
+                            ImGui::Text("Capacity: %s", XboxStorageSize(browser.current_total_bytes).c_str());
+                        }
+                    } else {
+                        ImGui::TextWrapped("LocalState and removable storage are listed here. The browser accepts any folder path; only the files inside are checked.");
+                    }
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    ImGui::Spacing();
+                    const std::filesystem::path selected_folder = XboxBrowserSelection(browser);
+                    if (!selected_folder.empty()) {
+                        const bool using_current_folder = !browser.current.empty() && selected_folder == browser.current;
+                        ImGui::TextColored(pt::ui::ThemeTokens::accent_hover,
+                                           using_current_folder ? "Current folder contains game data." : "Selected folder contains game data.");
+                        ImGui::Spacing();
+                        if (ImGui::Button(using_current_folder ? "Use current folder" : "Use selected folder",
+                                          ImVec2(-1.0f, 58.0f * ui_scale))) {
+                            choose_browser_folder();
+                        }
+                    } else {
+                        ImGui::TextDisabled("Select a folder with pt.dat or chunk1.psarc and texture.qar.");
+                        if (selected_entry && selected_entry->available && !selected_entry->is_parent &&
+                            ImGui::Button("Open selected folder", ImVec2(-1.0f, 58.0f * ui_scale))) {
+                            XboxBrowserEnter(browser);
+                        }
+                    }
+                    if (!browser.status.empty()) {
+                        ImGui::Spacing();
+                        ImGui::TextWrapped("%s", browser.status.c_str());
+                    }
+                    ImGui::EndChild();
+                } else if (page == XboxSetupPage::Settings) {
+                    const float left_w = content_w * 0.62f;
+                    ImGui::BeginChild("##SettingsRows", ImVec2(left_w, -1.0f), true);
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "DISPLAY AND CONTROLLER");
+                    ImGui::Spacing();
+                    const std::array<const char*, 3> names = {"Frame pacing", "HDR output", "Controller vibration"};
+                    const std::array<std::string, 3> values = {
+                        app.settings.display.vsync ? "On" : "Off",
+                        safe_mode ? "Locked during Safe Mode" : !hdmi.hdr_active ? "Not detected" : app.settings.display.hdr ? "On" : "Off",
+                        app.settings.input.rumble ? "On" : "Off"};
+                    for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+                        const bool enabled = i != 1 || (!safe_mode && hdmi.hdr_active);
+                        ImGui::BeginDisabled(!enabled);
+                        const bool clicked = ImGui::Selectable(names[static_cast<size_t>(i)], settings_selection == i, 0,
+                                                               ImVec2(ImGui::GetContentRegionAvail().x * 0.68f, 64.0f * ui_scale));
+                        ImGui::EndDisabled();
+                        if (clicked) {
+                            settings_selection = i;
+                            toggle_setting(i);
+                        }
+                        ImGui::SameLine(0.0f, 16.0f * ui_scale);
+                        ImGui::TextColored(enabled ? pt::ui::ThemeTokens::accent_hover : pt::ui::ThemeTokens::muted_text,
+                                           "%s", values[static_cast<size_t>(i)].c_str());
+                    }
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    ImGui::Spacing();
+                    ImGui::TextWrapped("Changes apply immediately and are saved to this console. Controller vibration takes effect when gameplay starts.");
+                    if (!setup_status.empty()) {
+                        ImGui::Spacing();
+                        ImGui::TextWrapped("%s", setup_status.c_str());
+                    }
+                    ImGui::EndChild();
+                    ImGui::SameLine(0.0f, 18.0f * ui_scale);
+                    ImGui::BeginChild("##SettingsNotes", ImVec2(-1.0f, -1.0f), true);
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "RECOVERY STATUS");
+                    ImGui::Spacing();
+                    if (safe_mode) {
+                        ImGui::TextColored(pt::ui::ThemeTokens::danger, "Safe Mode is active for this run.");
+                        ImGui::TextWrapped("Mods, HDR and optional upscaling are disabled temporarily. Saved preferences have not been changed.");
+                        ImGui::Spacing();
+                        ImGui::TextDisabled("A healthy session automatically clears the recovery marker.");
+                    } else {
+                        ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "Normal startup");
+                        ImGui::TextWrapped("If a previous start failed, recovery options are applied for that run and automatically unlatch after a healthy session.");
+                    }
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    ImGui::Spacing();
+                    ImGui::TextDisabled("VSync changes only the present interval; the swapchain stays in place.");
+                    ImGui::EndChild();
+                } else {
+                    ImGui::BeginChild("##DiagnosticsInfo", ImVec2(-1.0f, -1.0f), true);
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "LIVE DIAGNOSTICS");
+                    ImGui::Spacing();
+                    const pt::gpu::DeviceInfo& device = app.renderer.Gpu().Info();
+                    ImGui::Text("Console: %s", hdmi.device_name.empty() ? "Xbox UWP" : hdmi.device_name.c_str());
+                    ImGui::Text("Display: %u x %u @ %.1f Hz  |  HDR %s", hdmi.width, hdmi.height, hdmi.refresh_hz,
+                                hdmi.hdr_active ? "available" : "off");
+                    ImGui::Text("Controller: %s", pt::devices::GamepadsReady() ? "connected" : "waiting for input");
+                    ImGui::Text("Safe Mode: %s", safe_mode ? "active" : "off");
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    ImGui::Spacing();
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "RENDERER");
+                    ImGui::TextWrapped("Adapter: %s", device.adapter.empty() ? "Unknown" : device.adapter.c_str());
+                    ImGui::Text("Dedicated memory field: %s MiB (UMA; not total console memory)",
+                                XboxStorageSize(device.dedicated_video_memory).c_str());
+                    double gpu_used = 0.0, gpu_budget = 0.0;
+                    app.renderer.Gpu().DeviceLocalUsage(gpu_used, gpu_budget);
+                    if (gpu_budget > 0.0) ImGui::Text("GPU allocation: %.0f / %.0f MiB", gpu_used, gpu_budget);
+                    else ImGui::TextDisabled("GPU allocation budget is not currently reported.");
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    ImGui::Spacing();
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "FILES AND LOGS");
+                    ImGui::Text("Network log stream: %s", net_log_ok ? "ready" : "not available");
+                    if (net_log_ok) ImGui::Text("PC log port: %u", net_log_port);
+                    ImGui::Text("Log files: pt.log and pt_boot.log in LocalState");
+                    pt::ui::PushXboxMonoFont();
+                    ImGui::TextWrapped("%s", pt::os::PathToUtf8(user_dir).c_str());
+                    pt::ui::PopXboxMonoFont();
+                    if (local_state_space_known) {
+                        ImGui::Text("LocalState free space: %s of %s", XboxStorageSize(local_state_free_bytes).c_str(),
+                                    XboxStorageSize(local_state_total_bytes).c_str());
+                    }
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    ImGui::Spacing();
+                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "BOOTSTRAP");
+                    ImGui::Text("Asset scan: %s", is_done ? (r_snap.ok ? "complete" : "waiting for game data") : "running");
+                    if (!p_snap.stage.empty()) ImGui::TextWrapped("%s", p_snap.stage.c_str());
+                    if (!p_snap.detail.empty()) {
+                        pt::ui::PushXboxMonoFont();
+                        ImGui::TextWrapped("%s", p_snap.detail.c_str());
+                        pt::ui::PopXboxMonoFont();
+                    }
+                    ImGui::EndChild();
                 }
 
                 ImGui::EndChild();
-                ImGui::End();
-                ImGui::PopStyleColor();
+                ImGui::PopStyleColor(2);
+                ImGui::PopStyleVar(2);
 
+                ImGui::SetCursorPos(ImVec2(margin_x, footer_y));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22.0f * ui_scale, 12.0f * ui_scale));
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.048f, 0.040f, 0.92f));
+                ImGui::BeginChild("##ControllerHintBar", ImVec2(content_w, footer_h), true);
+                const auto hint = [&](pt::ui::XboxAtlasImage icon, const char* label, bool last = false) {
+                    pt::ui::DrawXboxPromptHint(icon, label, 30.0f * ui_scale);
+                    if (!last) ImGui::SameLine(0.0f, 26.0f * ui_scale);
+                };
+                if (page == XboxSetupPage::Browser) {
+                    hint(pt::ui::XboxAtlasImage::Dpad, "Navigate");
+                    hint(pt::ui::XboxAtlasImage::A, "Open");
+                    hint(pt::ui::XboxAtlasImage::Y, "Select folder");
+                    hint(pt::ui::XboxAtlasImage::X, "Refresh");
+                    hint(pt::ui::XboxAtlasImage::B, "Back", true);
+                } else if (page == XboxSetupPage::Settings) {
+                    hint(pt::ui::XboxAtlasImage::Dpad, "Choose setting");
+                    hint(pt::ui::XboxAtlasImage::A, "Change");
+                    hint(pt::ui::XboxAtlasImage::LB, "Previous page");
+                    hint(pt::ui::XboxAtlasImage::RB, "Next page");
+                    hint(pt::ui::XboxAtlasImage::B, "Back", true);
+                } else if (page == XboxSetupPage::Diagnostics) {
+                    hint(pt::ui::XboxAtlasImage::LB, "Previous page");
+                    hint(pt::ui::XboxAtlasImage::RB, "Next page");
+                    hint(pt::ui::XboxAtlasImage::B, "Back", true);
+                } else {
+                    hint(pt::ui::XboxAtlasImage::Dpad, "Navigate");
+                    hint(pt::ui::XboxAtlasImage::A, "Open");
+                    hint(pt::ui::XboxAtlasImage::X, "Rescan");
+                    hint(pt::ui::XboxAtlasImage::LB, "Previous page");
+                    hint(pt::ui::XboxAtlasImage::RB, "Next page");
+                    hint(pt::ui::XboxAtlasImage::B, "Exit", true);
+                }
+                ImGui::EndChild();
+                ImGui::PopStyleColor();
+                ImGui::PopStyleVar();
+
+                ImGui::End();
+                ImGui::PopStyleVar(2);
                 ImGui::Render();
                 if (first_status_frame) {
-                    // Unconditional one-shot dump: these five numbers separate every way this
-                    // screen can be black (backend never built, empty draw list, zero display
-                    // size, or a draw that is happening but not reaching the TV).
                     const ImDrawData* dd = ImGui::GetDrawData();
                     const ImGuiIO& dio = ImGui::GetIO();
                     char diag[512];

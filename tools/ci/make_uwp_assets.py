@@ -1,396 +1,301 @@
 #!/usr/bin/env python3
-"""Generate the Xbox Dashboard tile art and splash screen for P.T. Xbox.
+"""Build P.T. Xbox dashboard assets from the five supplied official art sources.
 
-Why this exists instead of hand-placed PNGs: the Xbox dashboard shows these at several DPI
-scales, so every asset needs a crisp `scale-200` twin and every crop needs to respect the tile's
-own safe area. Generating them from one composition keeps the set consistent, makes the layout
-reviewable in a diff, and lets a palette change propagate everywhere at once.
+Inputs (assets/official_pt by default):
+  icon0.png       512-square forest tile with the stump and P.T. mark
+  pic1.png        forest panorama for the wide dashboard tile
+  pic0.png        defocused forest used behind the launcher/setup UI
+  sPK11R.png      white brush-wordmark source
+  P.T.logo.jpg    high-resolution wordmark reference for crop/aspect checks
 
-Composition: the P.T. hallway -- dark walls converging on a lit doorway, film grain, vignette,
-and a distressed wordmark. Fits the game's aesthetic instead of a generic forest still.
+The Windows dashboard resolves each base asset to its `scale-200` twin automatically.
+Tiles are cropped to their target aspect ratio and resampled with Lanczos; no aspect-ratio
+stretching is used. The splash carries only the white brush mark over true alpha, so its
+manifest BackgroundColor and Frame 0 clear can match #0E0D0C without a rectangle or fringe.
 
 Usage:
-    python3 tools/ci/make_uwp_assets.py [--out uwp/Assets]
-
-The output is deterministic (fixed RNG seed), so re-running produces byte-identical files.
+    python3 tools/ci/make_uwp_assets.py [--source-dir assets/official_pt] [--out uwp/Assets]
+    python3 tools/ci/make_uwp_assets.py --previews  # Gate 1 art sheets + four Gate 2 UI screens
 """
 
 from __future__ import annotations
 
 import argparse
-import math
-import random
 import pathlib
+from collections import deque
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
-# Palette. THEME_BG must stay in step with ui::ThemeTokens::background (0.055, 0.050, 0.047)
-# and with Package.appxmanifest's SplashScreen BackgroundColor, or the handoff from the Xbox
-# splash to Frame 0 shows a visible seam.
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 THEME_BG = (14, 13, 12)
-WALL_DARK = (9, 9, 11)
-WALL_LIT = (46, 38, 33)
-DOOR_GLOW = (255, 176, 92)
-DOOR_CORE = (255, 226, 178)
-AMBER_RIM = (196, 108, 44)
-BLOOD = (122, 24, 20)
-INK = (12, 11, 10)
+RESAMPLE = Image.Resampling.LANCZOS
 
-SUPERSAMPLE = 4  # render large, downsample with Lanczos for crisp edges
-
-
-# --------------------------------------------------------------------------------------
-# Composition
-# --------------------------------------------------------------------------------------
-def _hallway(size: tuple[int, int]) -> Image.Image:
-    """One-point-perspective corridor with a lit doorway.
-
-    Deliberately graphic rather than photoreal: heavy silhouettes, a hot light slab, and a deep
-    vignette read correctly at 44 px on the dashboard and at 620 px on a 4K tile. Painterly
-    detail would turn to mud at the small size.
-    """
-    from PIL import ImageChops
-
-    w, h = size
-    img = Image.new("RGB", (w, h), (0, 0, 0))
-
-    vx = w * 0.5           # vanishing point, horizontally centred
-    vy = h * 0.47
-    door_w = w * 0.115
-    door_h = h * 0.34
-    d_l, d_t = vx - door_w / 2, vy - door_h / 2
-    d_r, d_b = vx + door_w / 2, vy + door_h / 2
-
-    draw = ImageDraw.Draw(img)
-
-    # --- walls and surfaces -------------------------------------------------------------
-    # Near walls are pure black; the corridor brightens toward the doorway.
-    draw.rectangle([0, 0, w, h], fill=(7, 7, 9))
-    # Ceiling
-    draw.polygon([(0, 0), (w, 0), (d_r, d_t), (d_l, d_t)], fill=(4, 4, 6))
-    # Floor
-    draw.polygon([(0, h), (w, h), (d_r, d_b), (d_l, d_b)], fill=(19, 16, 15))
-    # Side walls, subtly warm so the door light feels like it bounces.
-    for side, outer in ((-1, 0), (1, w)):
-        draw.polygon([(outer, 0), (vx + side * door_w / 2, d_t),
-                      (vx + side * door_w / 2, d_b), (outer, h)], fill=(30, 25, 21))
-
-    # --- corridor depth cues ------------------------------------------------------------
-    # Floor boards converging on the door, and wall seams: cheap but reads as perspective.
-    for i in range(1, 9):
-        t = i / 9.0
-        ease = (1.0 - t) ** 2.2
-        y_far = d_b + (h - d_b) * ease
-        x_l = vx - door_w / 2 - (vx - 0) * ease
-        x_r = vx + door_w / 2 + (w - vx) * ease
-        shade = int(33 - 20 * ease)
-        draw.line([(x_l, y_far), (x_r, y_far)], fill=(shade, shade - 2, shade - 3), width=2)
-    for side, outer in ((-1, 0), (1, w)):
-        for i in range(1, 7):
-            t = i / 7.0
-            ease = (1.0 - t) ** 2.0
-            x_far = vx + side * door_w / 2
-            x_near = x_far + (outer - x_far) * ease
-            y_a = d_t * (1 - ease)
-            y_b = d_b * (1 - ease) + h * ease
-            shade = int(44 - 26 * ease)
-            draw.line([(x_near, y_a), (x_near, y_b)], fill=(shade, shade - 5, shade - 9), width=2)
-
-    # --- the doorway ---------------------------------------------------------------------
-    # Light body, then the hot core, then a heavy frame so it reads as an opening, not a slab.
-    glow = Image.new("RGB", (w, h), (0, 0, 0))
-    ImageDraw.Draw(glow).rectangle([d_l, d_t, d_r, d_b], fill=(255, 168, 84))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=w * 0.10))
-    img = ImageChops.add(img, glow)
-
-    glow_soft = Image.new("RGB", (w, h), (0, 0, 0))
-    ImageDraw.Draw(glow_soft).rectangle([d_l, d_t, d_r, d_b], fill=(255, 214, 150))
-    glow_soft = glow_soft.filter(ImageFilter.GaussianBlur(radius=w * 0.035))
-    img = ImageChops.add(img, glow_soft)
-
-    draw = ImageDraw.Draw(img)
-    draw.rectangle([d_l, d_t, d_r, d_b], fill=(255, 232, 196))
-    # A door standing slightly ajar: a dark wedge eating the right of the light.
-    draw.polygon([(d_r, d_t), (d_r, d_b), (d_r - door_w * 0.42, d_b - door_h * 0.04),
-                  (d_r - door_w * 0.30, d_t + door_h * 0.04)], fill=(26, 20, 16))
-    # Frame: thick black jambs and lintel.
-    jamb = max(3, int(w * 0.010))
-    draw.rectangle([d_l - jamb, d_t - jamb, d_l, d_b], fill=(3, 3, 4))
-    draw.rectangle([d_r, d_t - jamb, d_r + jamb, d_b], fill=(3, 3, 4))
-    draw.rectangle([d_l - jamb, d_t - jamb, d_r + jamb, d_t], fill=(3, 3, 4))
-
-    # --- floor light pool ----------------------------------------------------------------
-    spill = Image.new("RGB", (w, h), (0, 0, 0))
-    ImageDraw.Draw(spill).polygon(
-        [(d_l, d_b), (d_r, d_b), (vx + door_w * 2.3, h), (vx - door_w * 2.3, h)],
-        fill=(112, 68, 33))
-    spill = spill.filter(ImageFilter.GaussianBlur(radius=w * 0.08))
-    img = ImageChops.add(img, spill)
-
-    # --- vignette ------------------------------------------------------------------------
-    vignette = Image.new("L", (w, h), 0)
-    vdraw = ImageDraw.Draw(vignette)
-    steps = 64
-    for i in range(steps):
-        t = i / steps
-        pad_x = -w * 0.30 + t * w * 0.62
-        pad_y = -h * 0.30 + t * h * 0.62
-        vdraw.ellipse([pad_x, pad_y, w - pad_x, h - pad_y], fill=int(255 * (t ** 0.55)))
-    vignette = vignette.filter(ImageFilter.GaussianBlur(radius=w * 0.04))
-    img = Image.composite(img, Image.new("RGB", (w, h), (0, 0, 0)), vignette)
-
-    return img
+ASSETS = (
+    ("Square44x44Logo", (44, 44), (88, 88), "focused"),
+    ("Square150x150Logo", (150, 150), (300, 300), "square"),
+    ("Wide310x150Logo", (310, 150), (620, 300), "wide"),
+    ("LargeTile", (310, 310), (620, 620), "square"),
+    ("StoreLogo", (50, 50), (100, 100), "square"),
+)
 
 
-def ImageChopsScreen(a: Image.Image, b: Image.Image) -> Image.Image:
-    """Screen blend: keeps highlights from b without washing out a."""
-    from PIL import ImageChops
-    return ImageChops.screen(a, b)
+def _open_rgb(path: pathlib.Path) -> Image.Image:
+    if not path.is_file():
+        raise FileNotFoundError(f"required P.T. art input is missing: {path}")
+    return Image.open(path).convert("RGB")
 
 
-def _grain(img: Image.Image, amount: float = 0.06) -> Image.Image:
-    """Film grain. Fine and low-contrast: heavy grain turns to mud after downsampling."""
-    w, h = img.size
-    rng = random.Random(1337)
-    noise = Image.new("L", (w // 2, h // 2))
-    noise.putdata([rng.randint(96, 160) for _ in range((w // 2) * (h // 2))])
-    noise = noise.resize((w, h), Image.BILINEAR)
-    return Image.blend(img, Image.merge("RGB", (noise, noise, noise)), amount)
+def _fit(source: Image.Image, size: tuple[int, int], centering=(0.5, 0.5)) -> Image.Image:
+    """Cover the requested rectangle with a center crop; never distort the source."""
+    return ImageOps.fit(source, size, method=RESAMPLE, centering=centering)
 
 
-def _distressed_marks(img: Image.Image, seed: int = 7) -> Image.Image:
-    """Scratches and dust: the small imperfections that stop the art reading as a gradient."""
-    w, h = img.size
-    rng = random.Random(seed)
-    draw = ImageDraw.Draw(img, "RGBA")
-    for _ in range(int(w * h / 90000)):
-        x = rng.uniform(0, w)
-        y = rng.uniform(0, h)
-        length = rng.uniform(w * 0.01, w * 0.09)
-        shade = rng.randint(150, 220)
-        alpha = rng.randint(6, 22)
-        draw.line([(x, y), (x + length, y + rng.uniform(-2, 2))],
-                  fill=(shade, shade - 10, shade - 25, alpha), width=1)
-    return img
+def _focused_square(source: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Keep the stump and P.T. mark together for the small 44 px dashboard logo."""
+    width, height = source.size
+    side = min(336, width, height)
+    # This crop intentionally anchors to the lower-left: the stump and title mark live there.
+    left = 0
+    top = max(0, height - side)
+    crop = source.crop((left, top, left + side, top + side))
+    return crop.resize(size, RESAMPLE)
 
 
-# --------------------------------------------------------------------------------------
-# Wordmark
-# --------------------------------------------------------------------------------------
-def _font(px: int) -> ImageFont.FreeTypeFont:
-    packed = pathlib.Path(__file__).resolve().parents[2] / "assets" / "fonts" / "NotoSans.ttf"
-    try:
-        return ImageFont.truetype(str(packed), px)
-    except OSError:
-        return ImageFont.load_default()
+def _clean_components(mask: Image.Image, threshold: int = 20, min_component: int = 6) -> Image.Image:
+    """Drop isolated one-to-five-pixel specks while preserving brush edges and interior wear."""
+    width, height = mask.size
+    src = mask.tobytes()
+    active = bytearray(1 if value >= threshold else 0 for value in src)
+    visited = bytearray(width * height)
+    keep = bytearray(width * height)
+
+    for start, value in enumerate(active):
+        if not value or visited[start]:
+            continue
+        queue = [start]
+        visited[start] = 1
+        component: list[int] = []
+        while queue:
+            index = queue.pop()
+            component.append(index)
+            x = index % width
+            y = index // width
+            y0 = max(0, y - 1)
+            y1 = min(height - 1, y + 1)
+            x0 = max(0, x - 1)
+            x1 = min(width - 1, x + 1)
+            for ny in range(y0, y1 + 1):
+                row = ny * width
+                for nx in range(x0, x1 + 1):
+                    neighbour = row + nx
+                    if active[neighbour] and not visited[neighbour]:
+                        visited[neighbour] = 1
+                        queue.append(neighbour)
+        if len(component) >= min_component:
+            for index in component:
+                keep[index] = 1
+
+    cleaned = bytearray(width * height)
+    for index, alive in enumerate(keep):
+        if alive:
+            cleaned[index] = src[index]
+    return Image.frombytes("L", (width, height), bytes(cleaned))
 
 
-def _wordmark(size: tuple[int, int], height_frac: float, seed: int = 3) -> Image.Image:
-    """Transparent RGBA 'P.T.' wordmark, worn but legible.
+def _logo_mask(source_dir: pathlib.Path) -> Image.Image:
+    """Extract white ink from the RGBA logo; the JPG is only a shape/aspect reference."""
+    brush_path = source_dir / "sPK11R.png"
+    reference_path = source_dir / "P.T.logo.jpg"
+    if not brush_path.is_file() or not reference_path.is_file():
+        raise FileNotFoundError("sPK11R.png and P.T.logo.jpg are both required for the transparent splash")
 
-    Drawn as four separate glyphs ("P", ".", "T", ".") rather than one `draw.text("P.T.")` call,
-    for a reason that cost several iterations: NotoSans' period is a fat round blob that looks
-    like a stray bullet at tile scale, and no per-glyph text-bbox arithmetic proved reliable for
-    overlaying it. Placing each part explicitly means the periods are exactly the size and height
-    the logotype wants, and the tracking is a single tunable.
-    """
-    from PIL import ImageChops
+    brush = Image.open(brush_path).convert("RGBA")
+    luminance = ImageOps.grayscale(brush)
+    # The supplied RGBA has a dark backing around white ink. Multiplying luminance by alpha
+    # removes that backing and any dark fringe; the output RGB is rewritten to pure white below.
+    mask = ImageChops.multiply(luminance, brush.getchannel("A"))
+    mask = _clean_components(mask, threshold=20, min_component=6)
 
-    w, h = size
-    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
+    reference = Image.open(reference_path).convert("L")
+    reference_ink = reference.point(lambda value: 255 if value < 128 else 0)
+    ref_bounds = reference_ink.getbbox()
+    bounds = mask.point(lambda value: 255 if value >= 20 else 0).getbbox()
+    if not ref_bounds or not bounds:
+        raise ValueError("could not find the P.T. brush mark in the supplied logo sources")
+    ref_w, ref_h = ref_bounds[2] - ref_bounds[0], ref_bounds[3] - ref_bounds[1]
+    mark_w, mark_h = bounds[2] - bounds[0], bounds[3] - bounds[1]
+    reference_ratio = ref_w / ref_h
+    mark_ratio = mark_w / mark_h
+    if abs(reference_ratio - mark_ratio) > 0.08:
+        raise ValueError(
+            f"sPK11R wordmark aspect {mark_ratio:.3f} does not match P.T.logo.jpg reference {reference_ratio:.3f}"
+        )
 
-    target_h = h * height_frac
-    px = 8
-    while px < h * 3:
-        font = _font(px)
-        box = draw.textbbox((0, 0), "PT", font=font)
-        if (box[3] - box[1]) >= target_h:
-            break
-        px += 2
-    font = _font(px)
-
-    cap = draw.textbbox((0, 0), "PT", font=font)
-    cap_h = cap[3] - cap[1]
-    p_box = draw.textbbox((0, 0), "P", font=font)
-    t_box = draw.textbbox((0, 0), "T", font=font)
-    p_w, t_w = p_box[2] - p_box[0], t_box[2] - t_box[0]
-
-    dot = cap_h * 0.135            # period size: a square, sized to the stroke weight
-    track = cap_h * 0.115          # gap between the letters and their periods
-    total = p_w + track + dot + track + t_w + track + dot
-
-    x = (w - total) / 2
-    baseline = (h - cap_h) / 2 + cap_h
-    top = baseline - cap_h
-
-    # Ink body: warm bone white, the colour of lit plaster.
-    ink = (247, 242, 231, 255)
-    text_y = baseline - cap_h - cap[1]
-    draw.text((x - p_box[0], text_y), "P", font=font, fill=ink)
-    x += p_w + track
-    draw.rectangle([x, baseline - dot, x + dot, baseline], fill=ink)
-    x += dot + track
-    draw.text((x - t_box[0], text_y), "T", font=font, fill=ink)
-    x += t_w + track
-    draw.rectangle([x, baseline - dot, x + dot, baseline], fill=ink)
-
-    # Speckle: knock a few percent out of the face so the surface reads as rough plaster. Kept
-    # light on purpose -- the earlier heavy version looked like corrupted scan lines.
-    alpha = layer.split()[3]
-    rng = random.Random(seed)
-    holes = Image.new("L", (w, h), 0)
-    hdraw = ImageDraw.Draw(holes)
-    for _ in range(max(20, int(w * h * 0.000030))):
-        px_x = rng.uniform(x - t_w, x)
-        px_y = rng.uniform(top, baseline)
-        r = rng.uniform(w * 0.0012, w * 0.0040)
-        hdraw.ellipse([px_x, px_y, px_x + r, px_y + r], fill=255)
-    holes = holes.filter(ImageFilter.GaussianBlur(radius=max(0.6, w * 0.0010)))
-    layer.putalpha(ImageChops.subtract(alpha, holes))
-
-    return layer
+    # The non-zero antialiasing fringe remains inside this crop; specks outside the logo do not.
+    return mask.crop(bounds)
 
 
-def _compose_key_art(size: tuple[int, int], *, wordmark_frac: float | None, seed: int = 7) -> Image.Image:
-    """Hallway background, optionally with the wordmark composited on top."""
-    w, h = size
-    big = (w * SUPERSAMPLE, h * SUPERSAMPLE)
-    art = _hallway(big)
-    art = _grain(art, 0.05)
-    art = _distressed_marks(art, seed)
-    art = art.resize(size, Image.LANCZOS)
+def _splash(size: tuple[int, int], logo: Image.Image) -> Image.Image:
+    width, height = size
+    mark_h = int(height * 0.68)
+    mark_w = max(1, round(mark_h * logo.width / logo.height))
+    mark = logo.resize((mark_w, mark_h), RESAMPLE)
+    # Alpha is strictly zero outside the mark. RGB is pure white for every visible/antialiased pixel.
+    white = Image.new("RGBA", mark.size, (255, 255, 255, 0))
+    white.putalpha(mark)
 
-    if wordmark_frac:
-        mark = _wordmark(size, wordmark_frac, seed + 1)
-        # Soft drop shadow: blur the glyph alpha itself. Compositing a flat colour through the
-        # mask and *then* blurring (the earlier approach) spread dark into the glyph gaps and
-        # produced a visible pale box behind the letters.
-        from PIL import ImageChops
-        base = art.convert("RGBA")
-        shadow = Image.new("RGBA", size, (0, 0, 0, 0))
-        shadow.putalpha(ImageChops.multiply(mark.split()[3], Image.new("L", size, 150)))
-        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=max(2, h * 0.010)))
-        base.alpha_composite(shadow)
-        base.alpha_composite(mark)
-        art = base.convert("RGB")
-    return art
-
-
-def _monogram(size: tuple[int, int], pad_frac: float = 0.15) -> Image.Image:
-    """Clean 'P.T.' mark for the tiny square assets, centred with the required padding."""
-    w, h = size
-    img = Image.new("RGBA", (w, h), (*THEME_BG, 255))
-    draw = ImageDraw.Draw(img)
-    # A restrained warm wash behind the mark, kept clear of the tile edges.
-    wash = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    wdraw = ImageDraw.Draw(wash)
-    wdraw.ellipse([w * 0.1, h * 0.1, w * 0.9, h * 0.9], fill=(*AMBER_RIM, 70))
-    wash = wash.filter(ImageFilter.GaussianBlur(radius=w * 0.10))
-    img.alpha_composite(wash)
-
-    mark = _wordmark((w, h), (1.0 - pad_frac * 2) * 0.46)
-    # The mark's own shadow is wasted at this size; draw it plain.
-    img.alpha_composite(mark)
-    return img
-
-
-# --------------------------------------------------------------------------------------
-# Output set
-# --------------------------------------------------------------------------------------
-# (filename stem, base size, scale-200 size, composition)
-ASSETS = [
-    ("Square44x44Logo", (44, 44), (88, 88), "monogram"),
-    ("Square150x150Logo", (150, 150), (300, 300), "square_key"),
-    ("Wide310x150Logo", (310, 150), (620, 300), "wide_key"),
-    ("LargeTile", (310, 310), (620, 620), "large_key"),
-    ("StoreLogo", (50, 50), (100, 100), "monogram"),
-]
-
-
-def _render(stem: str, size: tuple[int, int], kind: str) -> Image.Image:
-    w, h = size
-    if kind == "monogram":
-        return _monogram(size)
-    if kind == "square_key":
-        # Wordmark smaller than the tile so the rounded corner and the bottom-left title badge
-        # never clip it: 38% of height keeps it well inside the inner safe area.
-        return _compose_key_art(size, wordmark_frac=0.30, seed=11)
-    if kind == "large_key":
-        return _compose_key_art(size, wordmark_frac=0.26, seed=13)
-    if kind == "wide_key":
-        # Wide tiles put the title bottom-left over the art; keep the mark centred and compact.
-        return _compose_key_art(size, wordmark_frac=0.42, seed=17)
-    raise ValueError(kind)
-
-
-def _splash(size: tuple[int, int]) -> Image.Image:
-    """Transparent splash: wordmark plus a glow that reaches alpha 0 well before the edges."""
-    w, h = size
-    big = (w * SUPERSAMPLE, h * SUPERSAMPLE)
-    # Warm doorway glow, radially faded so there is no rectangular boundary anywhere.
-    glow = Image.new("RGBA", big, (0, 0, 0, 0))
-    gdraw = ImageDraw.Draw(glow)
-    gdraw.ellipse([big[0] * 0.18, big[1] * 0.02, big[0] * 0.82, big[1] * 0.98],
-                  fill=(*DOOR_GLOW, 120))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=big[1] * 0.16))
-    # Force the corners to full transparency: the fade must be complete before the edge.
-    fade = Image.new("L", big, 0)
-    fdraw = ImageDraw.Draw(fade)
-    fdraw.ellipse([big[0] * 0.06, big[1] * 0.04, big[0] * 0.94, big[1] * 0.96], fill=255)
-    fade = fade.filter(ImageFilter.GaussianBlur(radius=big[1] * 0.13))
-    glow.putalpha(ImageChopsMultiply(glow.split()[3], fade))
-    glow = glow.resize(size, Image.LANCZOS)
-
-    mark = _wordmark(size, 0.34)
     out = Image.new("RGBA", size, (0, 0, 0, 0))
-    out.alpha_composite(glow)
-    out.alpha_composite(mark)
-    # Final safety: guarantee the outer 4% of the image is *exactly* transparent so the splash can
-    # never show a box edge against BackgroundColor. Measured, not assumed -- the earlier version
-    # multiplied by a blurred guard and still left border alpha at 5/255, which is a faint edge on
-    # a dark TV. Clamp the frame to hard zero after the fade.
-    alpha = out.split()[3]
-    guard = Image.new("L", size, 0)
-    ImageDraw.Draw(guard).rectangle(
-        [size[0] * 0.04, size[1] * 0.04, size[0] * 0.96, size[1] * 0.96], fill=255)
-    guard = guard.filter(ImageFilter.GaussianBlur(radius=size[1] * 0.03))
-    faded = ImageChopsMultiply(alpha, guard)
-
-    hard = Image.new("L", size, 0)
-    ImageDraw.Draw(hard).rectangle(
-        [size[0] * 0.035, size[1] * 0.035, size[0] * 0.965, size[1] * 0.965], fill=255)
-    out.putalpha(ImageChopsMultiply(faded, hard))
+    x = (width - mark_w) // 2
+    y = (height - mark_h) // 2
+    out.alpha_composite(white, (x, y))
+    _assert_transparent_guard(out, 8)
     return out
 
 
-def ImageChopsMultiply(a: Image.Image, b: Image.Image) -> Image.Image:
-    from PIL import ImageChops
-    return ImageChops.multiply(a, b)
+def _assert_transparent_guard(image: Image.Image, guard: int) -> None:
+    alpha = image.getchannel("A")
+    width, height = image.size
+    bands = (
+        alpha.crop((0, 0, width, guard)),
+        alpha.crop((0, height - guard, width, height)),
+        alpha.crop((0, 0, guard, height)),
+        alpha.crop((width - guard, 0, width, height)),
+    )
+    if any(band.getextrema() != (0, 0) for band in bands):
+        raise AssertionError(f"transparent splash guard failed: the outer {guard}px must be alpha=0")
+    for point in ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)):
+        if alpha.getpixel(point) != 0:
+            raise AssertionError(f"transparent splash corner {point} is not alpha=0")
+
+
+def _render_tiles(source_dir: pathlib.Path, out_dir: pathlib.Path) -> list[tuple[str, tuple[int, int]]]:
+    icon = _open_rgb(source_dir / "icon0.png")
+    panorama = _open_rgb(source_dir / "pic1.png")
+    if icon.width != icon.height:
+        raise ValueError(f"icon0.png must be square; got {icon.size}")
+    logo = _logo_mask(source_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    written: list[tuple[str, tuple[int, int]]] = []
+    for stem, base_size, scaled_size, kind in ASSETS:
+        for suffix, size in (("", base_size), (".scale-200", scaled_size)):
+            if kind == "wide":
+                image = _fit(panorama, size, centering=(0.50, 0.58))
+            elif kind == "focused":
+                image = _focused_square(icon, size)
+            else:
+                image = _fit(icon, size)
+            path = out_dir / f"{stem}{suffix}.png"
+            image.save(path, format="PNG", optimize=True)
+            written.append((path.name, image.size))
+
+    for suffix, size in (("", (620, 300)), (".scale-200", (1240, 600))):
+        image = _splash(size, logo)
+        path = out_dir / f"SplashScreen{suffix}.png"
+        image.save(path, format="PNG", optimize=True)
+        written.append((path.name, image.size))
+
+    # 960x540 is ample for this intentionally defocused 16:9 launcher background and keeps the
+    # ImGui atlas upload compact. The runtime draws it first, then applies a translucent scrim.
+    backdrop = _fit(_open_rgb(source_dir / "pic0.png"), (960, 540))
+    path = out_dir / "SetupBackground.png"
+    backdrop.save(path, format="PNG", optimize=True)
+    written.append((path.name, backdrop.size))
+    return written
+
+
+def _load_font(name: str, size: int) -> ImageFont.FreeTypeFont:
+    path = ROOT / "assets" / "fonts" / name
+    if not path.is_file():
+        raise FileNotFoundError(f"preview font missing: {path}")
+    return ImageFont.truetype(str(path), size)
+
+
+def _draw_label(draw: ImageDraw.ImageDraw, xy: tuple[int, int], text: str, font: ImageFont.FreeTypeFont,
+                fill=(218, 212, 195), anchor=None) -> None:
+    draw.text(xy, text, font=font, fill=fill, anchor=anchor)
+
+
+def _preview_tiles(out_dir: pathlib.Path, asset_dir: pathlib.Path) -> pathlib.Path:
+    canvas = Image.new("RGB", (1920, 1080), (14, 13, 12))
+    draw = ImageDraw.Draw(canvas)
+    title = _load_font("Cinzel-SemiBold.ttf", 48)
+    body = _load_font("PT-Body-Sans.ttf", 25)
+    small = _load_font("PT-Body-Sans.ttf", 20)
+    _draw_label(draw, (76, 56), "P.T.  /  DASHBOARD ART", title, (239, 236, 225))
+    _draw_label(draw, (78, 122), "OFFICIAL FOREST ART  |  SCALE-200 ASSETS  |  NO ASPECT-RATIO STRETCH", body,
+                (160, 152, 136))
+
+    def tile(filename: str, xy: tuple[int, int], display_size: tuple[int, int], label: str, native: str) -> None:
+        image = Image.open(asset_dir / filename).convert("RGBA")
+        shown = image.resize(display_size, RESAMPLE)
+        canvas.paste(shown, xy, shown)
+        y = xy[1] + display_size[1] + 14
+        _draw_label(draw, (xy[0], y), label, body, (229, 222, 206))
+        _draw_label(draw, (xy[0], y + 34), native, small, (148, 141, 127))
+
+    tile("LargeTile.scale-200.png", (76, 210), (500, 500), "LARGE TILE", "620 x 620 native")
+    tile("Wide310x150Logo.scale-200.png", (650, 210), (620, 300), "WIDE TILE", "620 x 300 native")
+    tile("Square150x150Logo.scale-200.png", (650, 590), (300, 300), "SQUARE TILE", "300 x 300 native")
+    tile("Square44x44Logo.scale-200.png", (1030, 615), (176, 176), "SMALL TILE", "88 x 88 native · stump + P.T.")
+    tile("StoreLogo.scale-200.png", (1275, 653), (200, 200), "STORE LOGO", "100 x 100 native")
+    _draw_label(draw, (1515, 690), "P.T.", _load_font("Cinzel-SemiBold.ttf", 58), (239, 236, 225))
+    _draw_label(draw, (1518, 758), "7780s STUDIO", body, (160, 152, 136))
+    _draw_label(draw, (1518, 820), "Transparent wordmark", small, (148, 141, 127))
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "gate1-scale200-tiles.png"
+    canvas.save(path, format="PNG", optimize=True)
+    return path
+
+
+def _preview_splash(out_dir: pathlib.Path, asset_dir: pathlib.Path) -> pathlib.Path:
+    canvas = Image.new("RGB", (1920, 1080), THEME_BG)
+    draw = ImageDraw.Draw(canvas)
+    title = _load_font("Cinzel-SemiBold.ttf", 44)
+    body = _load_font("PT-Body-Sans.ttf", 23)
+    _draw_label(draw, (72, 48), "P.T.  /  SPLASH SCREEN", title, (239, 236, 225))
+    _draw_label(draw, (74, 108), "1240 x 600 transparent wordmark  |  manifest / first-frame clear: #0E0D0C", body,
+                (160, 152, 136))
+    splash = Image.open(asset_dir / "SplashScreen.scale-200.png").convert("RGBA")
+    x = (canvas.width - splash.width) // 2
+    y = 220
+    canvas.paste(splash, (x, y), splash)
+    # A thin guide at the image bounds makes it obvious that the splash is transparent art,
+    # not an opaque card. It belongs to the preview only, not to SplashScreen.scale-200.png.
+    guide = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(guide).rectangle((x, y, x + splash.width - 1, y + splash.height - 1),
+                                    outline=(111, 95, 73, 100), width=1)
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), guide).convert("RGB")
+    _draw_label(ImageDraw.Draw(canvas), (74, 1010), "8 px edge guard: alpha = 0  |  White brush ink only", body,
+                (160, 152, 136))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "gate1-splash-screen.png"
+    canvas.save(path, format="PNG", optimize=True)
+    return path
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("uwp/Assets"))
-    args = ap.parse_args()
-    args.out.mkdir(parents=True, exist_ok=True)
+    parser = argparse.ArgumentParser(description="Generate P.T. Xbox official-art tiles and transparent splash.")
+    parser.add_argument("--source-dir", type=pathlib.Path, default=ROOT / "assets" / "official_pt")
+    parser.add_argument("--out", type=pathlib.Path, default=ROOT / "uwp" / "Assets")
+    parser.add_argument("--previews", action="store_true", help="also generate Gate 1 art sheets and four Gate 2 UI previews")
+    parser.add_argument("--preview-dir", type=pathlib.Path, default=ROOT / "docs" / "ui-previews")
+    args = parser.parse_args()
 
-    written = []
-    for stem, base, scaled, kind in ASSETS:
-        for suffix, size in (("", base), (".scale-200", scaled)):
-            img = _render(stem, size, kind)
-            path = args.out / f"{stem}{suffix}.png"
-            img.save(path, "PNG", optimize=True)
-            written.append((path.name, img.size))
-
-    for suffix, size in (("", (620, 300)), (".scale-200", (1240, 600))):
-        img = _splash(size)
-        path = args.out / f"SplashScreen{suffix}.png"
-        img.save(path, "PNG", optimize=True)
-        written.append((path.name, img.size))
-
+    written = _render_tiles(args.source_dir, args.out)
     for name, size in written:
         print(f"{name:38} {size[0]}x{size[1]}")
+
+    if args.previews:
+        for path in (_preview_tiles(args.preview_dir, args.out), _preview_splash(args.preview_dir, args.out)):
+            print(f"{path.relative_to(ROOT)} 1920x1080")
+        if __package__:
+            from .make_uwp_ui_previews import generate_ui_previews
+        else:
+            from make_uwp_ui_previews import generate_ui_previews
+        for path in generate_ui_previews(args.out, args.preview_dir):
+            print(f"{path.relative_to(ROOT)} 1920x1080")
     return 0
 
 

@@ -46,6 +46,7 @@ std::filesystem::path InstalledPackageFolder();
 std::FILE* OpenFileFromApp(const std::filesystem::path& path, const char* mode);
 bool FileExistsFromApp(const std::filesystem::path& path);
 bool DirectoryExistsFromApp(const std::filesystem::path& path);
+bool GetFreeSpaceFromApp(const std::filesystem::path& path, uint64_t* available_bytes, uint64_t* total_bytes);
 bool CreateDirectoriesFromApp(const std::filesystem::path& path);
 bool CopyFileFromApp(const std::filesystem::path& src, const std::filesystem::path& dst);
 bool DeleteFileFromApp(const std::filesystem::path& path);
@@ -82,13 +83,8 @@ struct GameDirCandidate {
 // `max_depth` counts directory levels below each anchor (3 is enough for the usual layouts).
 std::vector<GameDirCandidate> ScanForGameData(int max_depth = 3, const std::atomic<bool>* cancel = nullptr);
 
-// Xbox UWP has no IFileOpenDialog-free folder browser that is reliable on the console, so this
-// uses the WinRT FolderPicker brokered through CoreWindow. Returns an empty path when the user
-// cancels or the picker is unavailable; `error` explains which.
-std::filesystem::path PickGameFolder(std::string* error = nullptr);
-
-// Persist the chosen game folder in pt.ini (key game_dir) so a rescan is not needed on next boot.
-// Returns false if pt.ini could not be written (the run still proceeds with the picked path).
+// Persist the selected game-data folder in pt.ini via a same-volume atomic replacement so a
+// rescan is not needed on next boot. Returns false if the update could not be committed.
 bool SavePreferredGameDir(const std::filesystem::path& dir);
 std::filesystem::path LoadPreferredGameDir();
 
