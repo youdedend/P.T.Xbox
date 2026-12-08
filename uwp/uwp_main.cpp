@@ -30,7 +30,10 @@
 #include <system_error>
 
 #include "uwp_platform.h"
-#include "engine/core/log.h"
+
+namespace pt {
+void LogFlush();
+}
 
 #pragma comment(lib, "runtimeobject.lib")
 
