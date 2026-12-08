@@ -710,7 +710,7 @@ int RunVoiceTest(const std::filesystem::path& input) {
         std::ifstream list(input);
         for (std::string line; std::getline(list, line);) {
             while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-            if (!line.empty()) files.emplace_back(std::filesystem::u8path(line));
+            if (!line.empty()) files.emplace_back(pt::os::PathFromUtf8(line));
         }
     } else {
         files.push_back(input);
@@ -10331,7 +10331,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 if (ev.type == SDL_EVENT_QUIT) {
                     quit_requested = true;
                 } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                    const SDL_GamepadButton button = ev.gbutton.button;
+                    const auto button = static_cast<SDL_GamepadButton>(ev.gbutton.button);
                     if (page == XboxSetupPage::Browser) {
                         if (button == SDL_GAMEPAD_BUTTON_DPAD_UP) {
                             MoveXboxSelection(browser.selected, browser.entries.size(), -1);
@@ -10378,8 +10378,8 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                             browser.scroll_pending = true;
                         }
                         else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) XboxBrowserEnter(browser);
-                        else if (key == SDLK_y) choose_browser_folder();
-                        else if (key == SDLK_r) {
+                        else if (key == SDLK_Y) choose_browser_folder();
+                        else if (key == SDLK_R) {
                             RefreshXboxFolderBrowser(browser);
                             browser.status = "Folder list refreshed.";
                         } else if (key == SDLK_BACKSPACE || key == SDLK_ESCAPE) {
@@ -10395,7 +10395,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) {
                         if (page == XboxSetupPage::Home) activate_home();
                         else if (page == XboxSetupPage::Settings) toggle_setting(settings_selection);
-                    } else if (key == SDLK_r) {
+                    } else if (key == SDLK_R) {
                         if (page == XboxSetupPage::Home) manual_rescan = true;
                         else if (page == XboxSetupPage::Diagnostics) pt::uwp::BootLog("diagnostics: refresh requested");
                     } else if (key == SDLK_ESCAPE) {
@@ -10570,9 +10570,9 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         ImGui::TextColored(pt::ui::ThemeTokens::text, "%s", p_snap.stage.c_str());
                         if (!p_snap.detail.empty()) {
                             ImGui::Spacing();
-                            ImGui::PushXboxMonoFont();
+                            pt::ui::PushXboxMonoFont();
                             ImGui::TextWrapped("%s", p_snap.detail.c_str());
-                            ImGui::PopXboxMonoFont();
+                            pt::ui::PopXboxMonoFont();
                         }
                         ImGui::Spacing();
                         const float fraction = p_snap.total ? static_cast<float>(static_cast<double>(p_snap.done) / p_snap.total) : 0.0f;
@@ -10612,9 +10612,9 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::BeginChild("##FolderList", ImVec2(list_w, -1.0f), true);
                     ImGui::TextColored(pt::ui::ThemeTokens::accent, browser.current.empty() ? "STORAGE ROOTS" : "FOLDERS");
                     ImGui::Spacing();
-                    ImGui::PushXboxMonoFont();
+                    pt::ui::PushXboxMonoFont();
                     ImGui::TextWrapped("%s", browser.current.empty() ? "Choose a location" : pt::os::PathToUtf8(browser.current).c_str());
-                    ImGui::PopXboxMonoFont();
+                    pt::ui::PopXboxMonoFont();
                     ImGui::Spacing();
                     ImGui::Separator();
                     ImGui::Spacing();

@@ -243,7 +243,7 @@ inline void DrawXboxForestBackground(const ImVec4& scrim = ImVec4(0.035f, 0.030f
     if (!ImGui::GetCurrentContext()) return;
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
     if (!atlas) return;
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImDrawList* draw = ImGui::GetBackgroundDrawList(viewport);
     const ImVec2 lo = viewport->WorkPos;
     const ImVec2 hi(lo.x + viewport->WorkSize.x, lo.y + viewport->WorkSize.y);
@@ -259,7 +259,7 @@ inline void DrawXboxForestBackground(const ImVec4& scrim = ImVec4(0.035f, 0.030f
 inline void DrawXboxPromptHint(XboxAtlasImage image, const char* text, float height = 32.0f) {
     ImFontAtlasRect rect;
     if (GetXboxAtlasRect(image, rect)) {
-        const float width = height * static_cast<float>(rect.w) / static_cast<float>(std::max(rect.h, 1));
+        const float width = height * static_cast<float>(rect.w) / static_cast<float>(std::max(static_cast<int>(rect.h), 1));
         ImGui::Image(ImGui::GetIO().Fonts->TexRef, ImVec2(width, height), rect.uv0, rect.uv1);
     } else {
         ImGui::Dummy(ImVec2(height, height));

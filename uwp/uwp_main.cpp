@@ -26,6 +26,7 @@
 #include <string>
 #include <system_error>
 
+#include "engine/platform/os.h"
 #include "uwp_platform.h"
 
 #pragma comment(lib, "runtimeobject.lib")
@@ -336,7 +337,7 @@ std::filesystem::path LoadPreferredGameDir() {
                 in_xbox = line.rfind("[xbox]", 0) == 0;
             } else if (in_xbox && line.rfind("game_dir=", 0) == 0) {
                 const std::string value = line.substr(9);
-                if (!value.empty()) return std::filesystem::u8path(value);
+                if (!value.empty()) return pt::os::PathFromUtf8(value);
             }
             pos = (eol == std::string::npos) ? text.size() : eol + 1;
         }
