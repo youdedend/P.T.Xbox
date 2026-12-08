@@ -32,7 +32,7 @@ bool DxgiPresenter::Create(const SwapchainDesc& desc, std::string& error) {
     // was switched off. VSync on the console is expressed by the Present SyncInterval alone.
     const UINT flags = 0;
 #else
-    UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0; // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
 #endif
     if (swapchain_ && desc.window == desc_.window) {
 #ifdef PT_XBOX_UWP
@@ -234,9 +234,9 @@ PresentResult DxgiPresenter::Present(const FrameInputs& in, uint64_t& consumed_v
     const UINT sync_interval = desc_.vsync ? 1 : 0;
     const HRESULT hr = swapchain_->Present(sync_interval, 0);
 #else
-    const bool tear = !desc_.vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
+    const bool tear = !desc_.vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING); // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
     const UINT sync_interval = desc_.vsync ? 1 : 0;
-    const HRESULT hr = swapchain_->Present(sync_interval, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    const HRESULT hr = swapchain_->Present(sync_interval, tear ? DXGI_PRESENT_ALLOW_TEARING : 0); // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
 #endif
     if (!present_status_seen_ || hr != last_present_status_) {
         if (present_status_logs_ < 32) {

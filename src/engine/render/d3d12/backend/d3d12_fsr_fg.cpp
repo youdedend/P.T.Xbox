@@ -87,7 +87,7 @@ public:
         if (!Load(error)) {
             return false;
         }
-        const UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+        const UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0; // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
         DXGI_SWAP_CHAIN_DESC1 sc{};
         sc.Width = desc.width;
         sc.Height = desc.height;
@@ -324,8 +324,8 @@ public:
             reset_ = true;
         }
         ++frame_id_;
-        const bool tear = !desc_.vsync && (swapchain_flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
-        const HRESULT hr = swapchain_->Present(desc_.vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        const bool tear = !desc_.vsync && (swapchain_flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING); // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
+        const HRESULT hr = swapchain_->Present(desc_.vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0); // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
         device_.DrainDebugMessages();
         ++presents_;
         if (generating) {

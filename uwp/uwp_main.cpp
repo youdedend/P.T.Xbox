@@ -30,6 +30,7 @@
 #include <system_error>
 
 #include "uwp_platform.h"
+#include "build_id.h"
 
 namespace pt {
 void LogFlush();
@@ -50,6 +51,7 @@ Windows::Foundation::EventRegistrationToken g_suspending_token{};
 Windows::Foundation::EventRegistrationToken g_resuming_token{};
 Windows::Foundation::EventRegistrationToken g_back_requested_token{};
 std::atomic_flag g_seh_crash_log_active = ATOMIC_FLAG_INIT;
+std::atomic<bool> g_boot_log_started{false};
 
 void RegisterSuspendingHandler() {
     try {
@@ -120,15 +122,38 @@ void BootLogImpl(const char* message) {
         wcscpy_s(path, folder->Path->Data());
         wcscat_s(path, L"\\pt_boot.log");
 
+        const bool first = !g_boot_log_started.exchange(true, std::memory_order_acq_rel);
+        bool rotate_ok = true;
+        if (first) {
+            wchar_t previous[MAX_PATH] = {};
+            wcscpy_s(previous, folder->Path->Data());
+            wcscat_s(previous, L"\\pt_boot.prev.log");
+            WIN32_FILE_ATTRIBUTE_DATA data{};
+            if (GetFileAttributesExFromAppW(path, GetFileExInfoStandard, &data)) {
+                rotate_ok = CopyFileFromAppW(path, previous, FALSE) != FALSE;
+            }
+        }
         CREATEFILE2_EXTENDED_PARAMETERS ext{};
         ext.dwSize = sizeof(ext);
         ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        ext.dwFileFlags = FILE_FLAG_WRITE_THROUGH;
         HANDLE file = CreateFile2FromAppW(path, FILE_APPEND_DATA | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_ALWAYS, &ext);
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, first && rotate_ok ? CREATE_ALWAYS : OPEN_ALWAYS, &ext);
         if (file == INVALID_HANDLE_VALUE) return;
 
         SYSTEMTIME now{};
         GetSystemTime(&now);
+        if (first && rotate_ok) {
+            char banner[256];
+            const int banner_len = _snprintf_s(banner, sizeof(banner), _TRUNCATE,
+                "=== NEW SESSION %04u-%02u-%02uT%02u:%02u:%02u.%03uZ (%s) ===\r\n",
+                static_cast<unsigned>(now.wYear), static_cast<unsigned>(now.wMonth), static_cast<unsigned>(now.wDay),
+                static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute), static_cast<unsigned>(now.wSecond),
+                static_cast<unsigned>(now.wMilliseconds), PT_BUILD_ID);
+            DWORD written = 0;
+            if (banner_len > 0) WriteFile(file, banner, static_cast<DWORD>(banner_len), &written, nullptr);
+            FlushFileBuffers(file);
+        }
         char line[2048];
         const int n = _snprintf_s(line, sizeof(line), _TRUNCATE,
             "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ %s\r\n",

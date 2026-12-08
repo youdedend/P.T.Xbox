@@ -8,7 +8,8 @@ set_target_properties(pt_uwp_winrt PROPERTIES
   CXX_STANDARD 17
   CXX_STANDARD_REQUIRED ON)
 target_include_directories(pt_uwp_winrt PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}")
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/generated")
+add_dependencies(pt_uwp_winrt pt_build_id)
 target_link_libraries(pt_uwp_winrt PRIVATE SDL3::SDL3-static)
 if(MSVC)
   target_compile_options(pt_uwp_winrt PRIVATE /W3 /utf-8 /ZW /EHsc)

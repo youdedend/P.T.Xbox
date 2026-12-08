@@ -14,6 +14,15 @@ void LogWrite(LogLevel level, std::string_view text);
 void LogSetFile(const std::filesystem::path& path, std::string_view session_id = {});
 void LogFlush();
 #ifdef PT_XBOX_UWP
+struct XboxLogSinkStatus {
+    std::filesystem::path path;
+    bool open;
+    uint32_t error;
+    uint64_t bytes;
+};
+struct XboxLogStatus { XboxLogSinkStatus primary; XboxLogSinkStatus mirror; };
+XboxLogStatus LogGetXboxStatus();
+void LogSetBootPhase(bool boot);
 bool LogSetMirrorFile(const std::filesystem::path& path, std::string_view session_id = {});
 void SetBootLogMirror(bool enabled);
 #endif

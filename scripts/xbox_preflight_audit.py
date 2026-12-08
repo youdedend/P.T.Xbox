@@ -112,9 +112,12 @@ def audit_sources(root: Path) -> tuple[list[str], list[str]]:
             raw_lines = raw_text.splitlines()
             cleaned_lines = strip_block_comments(raw_text).splitlines()
             for lineno, (raw, cleaned) in enumerate(zip(raw_lines, cleaned_lines), 1):
-                if "xbox-audit-ignore" in raw:
-                    continue
                 code = strip_line_comment(cleaned)
+                # An advisory suppression must never disable the hard tearing-provenance gate.
+                if "xbox-audit-ignore" in raw:
+                    if ext in SOURCE_EXTS and TEARING_FLAG_RE.search(code) and not _tearing_flag_is_guarded(code, rel, root):
+                        errors.append(f"{rel}:{lineno}: {TEARING_RULE_MSG}")
+                    continue
                 if ext in SOURCE_EXTS:
                     for pat, msg in FORBIDDEN_CODE_PATTERNS:
                         if pat.search(code):

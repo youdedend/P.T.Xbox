@@ -44,11 +44,14 @@ jobs:
         shell: pwsh
         run: |
           python tests/audit_uwp_imports_test.py -v
+          if ($LASTEXITCODE -ne 0) { throw "UWP import tests failed ($LASTEXITCODE)" }
+          python tests/xbox_preflight_tearing_test.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Xbox tearing audit tests failed ($LASTEXITCODE)" }
 
       - name: Xbox pre-flight audit + readiness scorecard
         shell: pwsh
         run: |
-          python scripts/xbox_preflight_audit.py . --scorecard
+          python scripts/xbox_preflight_audit.py . --scorecard --strict
           if ($LASTEXITCODE -ne 0) { throw "Xbox pre-flight audit failed ($LASTEXITCODE)" }
           python scripts/xbox_preflight_audit.py --manifest uwp/Package.appxmanifest
           if ($LASTEXITCODE -ne 0) { throw "Xbox manifest audit failed ($LASTEXITCODE)" }

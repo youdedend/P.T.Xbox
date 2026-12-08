@@ -142,7 +142,7 @@ bool SlDlssgPresenter::Create(const SwapchainDesc& desc, std::string& error) {
         error = "DLSS Frame Generation HDR needs an HDR10/PQ swapchain; scRGB is unsupported";
         return false;
     }
-    const UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    const UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0; // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
     if (swapchain_ && desc.window == desc_.window) {
         ModeOff();
         device_.WaitIdle();
@@ -342,9 +342,9 @@ PresentResult SlDlssgPresenter::Present(const FrameInputs& in, uint64_t& consume
         generate = false;
     }
     generate = mode_.on;
-    const bool tear = !desc_.vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
+    const bool tear = !desc_.vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING); // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
     streamline::SetMarker(streamline::Marker::PresentStart);
-    const HRESULT hr = swapchain_->Present(desc_.vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    const HRESULT hr = swapchain_->Present(desc_.vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0); // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
     streamline::SetMarker(streamline::Marker::PresentEnd);
     streamline::D3D12EndFrame();
     ++fence_value_;

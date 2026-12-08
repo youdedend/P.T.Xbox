@@ -240,7 +240,7 @@ bool XefgPresenter::Create(const SwapchainDesc& desc, std::string& error) {
     if (!api_ && !Load(error)) {
         return false;
     }
-    const UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    const UINT flags = device_.TearingSupported() ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0; // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
     if (swapchain_ && desc.window == desc_.window) {
         device_.WaitIdle();
         buffers_.clear();
@@ -480,8 +480,8 @@ PresentResult XefgPresenter::Present(const FrameInputs& in, uint64_t& consumed_v
     auto* xell = static_cast<xell_context_handle_t>(xell_);
     api_->xell_marker(xell, in.frame_id, XELL_PRESENT_START);
     api_->set_present_id(fg, in.frame_id);
-    const bool tear = !desc_.vsync && (swapchain_flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
-    const HRESULT hr = swapchain_->Present(desc_.vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    const bool tear = !desc_.vsync && (swapchain_flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING); // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
+    const HRESULT hr = swapchain_->Present(desc_.vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0); // xbox-audit-ignore: desktop-only (TearingSupported is false on UWP)
     api_->xell_marker(xell, in.frame_id, XELL_PRESENT_END);
     device_.DrainDebugMessages();
     xefg_swapchain_present_status_t status{};
