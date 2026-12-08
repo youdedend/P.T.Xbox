@@ -693,6 +693,35 @@ void InputDevice::Init() {
     }
 }
 
+void InputDevice::ClearLatchedButtons() {
+    suppress_new_pad_buttons_ = true;
+    suppressed_pad_buttons_ = 0;
+    for (Pad& pad : pads_) {
+        suppressed_pad_buttons_ |= HeldRaw(pad);
+        pad.event_raw = 0;
+        pad.suppress_back_button_until_up = SDL_GetGamepadButton(pad.handle, SDL_GAMEPAD_BUTTON_BACK);
+        pad.previous_voice_chord = SDL_GetGamepadAxis(pad.handle, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16383 &&
+                                   SDL_GetGamepadAxis(pad.handle, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16383;
+    }
+    previous_raw_ = suppressed_pad_buttons_;
+    previous_held_ = PlayerButtonsFromRaw(previous_raw_);
+    previous_menu_keys_ = 0;
+    previous_music_keys_ = 0;
+    previous_survival_ = 0;
+    previous_gouge_key_ = false;
+    previous_house_key_ = false;
+    previous_support_key_ = false;
+    previous_date_auto_key_ = false;
+    previous_date_skip_key_ = false;
+    prev_sprint_raw_ = prev_zoom_raw_ = false;
+    capture_pose_edge_ = false;
+    pad_back_edge_ = false;
+    pause_edge_ = confirm_edge_ = cancel_edge_ = click_edge_ = right_click_edge_ = settings_edge_ = any_edge_ = false;
+    mouse_down_latch_ = 0;
+    wheel_ = 0.0f;
+    mouse_dx_ = mouse_dy_ = 0.0f;
+}
+
 void InputDevice::UsePrompts(const PromptStyle& style, uint32_t pad) {
     if (style.device != PromptDevice::Keyboard) {
         mouse_travel_ = 0.0f;
@@ -790,6 +819,14 @@ void InputDevice::Open(uint32_t id) {
         pad.guid = guid;
     }
     pads_.push_back(std::move(pad));
+    if (suppress_new_pad_buttons_) {
+        const uint32_t held = HeldRaw(pads_.back());
+        suppressed_pad_buttons_ |= held;
+        previous_raw_ |= held;
+        previous_held_ |= PlayerButtonsFromRaw(held);
+        pads_.back().suppress_back_button_until_up =
+            SDL_GetGamepadButton(pads_.back().handle, SDL_GAMEPAD_BUTTON_BACK);
+    }
     LogInfo("input: gamepad opened: {} ({} connected)", DescribeGamepad(Describe(handle)), pads_.size());
 #ifdef PT_XBOX_UWP
     // Announce the pad in both logs the moment it enumerates: a WGI pad can appear a moment after
@@ -960,16 +997,39 @@ void InputDevice::ProcessEvent(const SDL_Event& event) {
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         if (Pad* pad = Find(event.gbutton.which)) {
-            any_edge_ = true;
             last_from_gamepad_ = true;
             pad->last_used = ++use_counter_;
             UsePrompts(pad->style, pad->id);
-            pad->event_raw |= RawFromButton(event.gbutton.button);
-            if (event.gbutton.button == SDL_GAMEPAD_BUTTON_TOUCHPAD) {
-                pad->event_raw |= TouchHalves(pad->handle);
-            } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
-                settings_edge_ = true;
-                pad_back_edge_ = true;
+            uint32_t raw = RawFromButton(event.gbutton.button);
+            if (event.gbutton.button == SDL_GAMEPAD_BUTTON_TOUCHPAD) raw |= TouchHalves(pad->handle);
+            const bool back_button = event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK;
+            const bool suppress_back = back_button && pad->suppress_back_button_until_up;
+            const uint32_t deliverable_raw = raw & ~suppressed_pad_buttons_;
+            if (!suppress_back && (deliverable_raw != 0 || raw == 0)) {
+                any_edge_ = true;
+                pad->event_raw |= deliverable_raw;
+                if (back_button) {
+                    settings_edge_ = true;
+                    pad_back_edge_ = true;
+                }
+            }
+        }
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (Pad* pad = Find(event.gbutton.which)) {
+            const uint32_t released = event.gbutton.button == SDL_GAMEPAD_BUTTON_TOUCHPAD
+                                          ? kRawSelect | kRawStart
+                                          : RawFromButton(event.gbutton.button);
+            if (event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) pad->suppress_back_button_until_up = false;
+            if (released != 0) {
+                bool held_by_another_pad = false;
+                for (const Pad& candidate : pads_) {
+                    if (&candidate != pad && (HeldRaw(candidate) & released) != 0) {
+                        held_by_another_pad = true;
+                        break;
+                    }
+                }
+                if (!held_by_another_pad) suppressed_pad_buttons_ &= ~released;
             }
         }
         break;
@@ -1211,11 +1271,14 @@ InputState InputDevice::Poll(bool keyboard_free, MouseUse mouse, bool pads_free)
     mouse_travel_ = 0.0f;
     mouse_dx_ = 0.0f;
     mouse_dy_ = 0.0f;
+    uint32_t physical_pad_raw = 0;
+    for (const Pad& pad : pads_) physical_pad_raw |= HeldRaw(pad);
+    suppressed_pad_buttons_ &= physical_pad_raw;
     uint32_t pad_raw = 0;
     glm::vec2 left(0.0f);
     glm::vec2 right(0.0f);
     for (Pad& pad : pads_) {
-        const uint32_t held = HeldRaw(pad) | pad.event_raw;
+        const uint32_t held = (HeldRaw(pad) | pad.event_raw) & ~suppressed_pad_buttons_;
         const bool voice_chord = SDL_GetGamepadAxis(pad.handle, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16383 &&
                                  SDL_GetGamepadAxis(pad.handle, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16383;
         state.voice_keyword_pressed |= pads_free && voice_chord && !pad.previous_voice_chord;

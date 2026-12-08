@@ -53,6 +53,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -115,6 +116,9 @@
 #include "engine/platform/rendering_api.h"
 #include "engine/platform/start_watch.h"
 #include "engine/render/vk_layers.h"
+#ifdef PT_XBOX_UWP
+extern "C" void pt_xbox_register_back_requested() noexcept;
+#endif
 #if defined(_WIN32) && !defined(PT_XBOX_UWP)
 extern "C" {
 __declspec(dllexport) DWORD NvOptimusEnablement = 1;
@@ -6945,7 +6949,12 @@ bool PumpEvents(App& app, pt::InputDevice* input, bool& running, pt::KeyPressLat
     }
     if (pt::devices::TakeGamepadsReady()) {
         ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);
-        if (input) input->Init();
+        if (input) {
+            input->Init();
+#ifdef PT_XBOX_UWP
+            input->ClearLatchedButtons();
+#endif
+        }
     }
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -7343,6 +7352,9 @@ int RunGame(App& app, pt::Vfs& vfs) {
     pt::devices::TakeGamepadsReady();
     if (pads && pt::devices::GamepadsReady()) {
         input.Init();
+#ifdef PT_XBOX_UWP
+        input.ClearLatchedButtons();
+#endif
     } else if (pads) {
         pt::LogInfo("input: the controllers are still starting; the pads join when they are ready");
     }
@@ -9785,7 +9797,101 @@ bool WouldOpenWindow(const Options& options) {
 }
 
 #ifdef PT_XBOX_UWP
+namespace {
+
+std::mutex g_xbox_lifecycle_mutex;
+pt::Renderer* g_xbox_lifecycle_renderer = nullptr;
+
+class XboxRendererLifecycleRegistration {
+public:
+    explicit XboxRendererLifecycleRegistration(pt::Renderer& renderer) : renderer_(&renderer) {
+        std::lock_guard lock(g_xbox_lifecycle_mutex);
+        g_xbox_lifecycle_renderer = renderer_;
+    }
+    ~XboxRendererLifecycleRegistration() { Reset(); }
+    void Reset() {
+        std::lock_guard lock(g_xbox_lifecycle_mutex);
+        if (g_xbox_lifecycle_renderer == renderer_) g_xbox_lifecycle_renderer = nullptr;
+        renderer_ = nullptr;
+    }
+    XboxRendererLifecycleRegistration(const XboxRendererLifecycleRegistration&) = delete;
+    XboxRendererLifecycleRegistration& operator=(const XboxRendererLifecycleRegistration&) = delete;
+
+private:
+    pt::Renderer* renderer_;
+};
+
+} // namespace
+
+extern "C" void pt_xbox_on_suspending() noexcept {
+    try {
+        pt::audio::SuspendXboxAudio();
+        std::lock_guard lock(g_xbox_lifecycle_mutex);
+        if (g_xbox_lifecycle_renderer) g_xbox_lifecycle_renderer->TrimForSuspend();
+        pt::uwp::BootLog("PLM suspend: XAudio2 stopped and D3D12/DXGI Trim requested");
+    } catch (...) {
+        pt::uwp::BootLog("PLM suspend: lifecycle trim callback failed");
+    }
+}
+
+extern "C" void pt_xbox_on_resuming() noexcept {
+    try {
+        pt::audio::ResumeXboxAudio();
+        pt::uwp::BootLog("PLM resume: XAudio2 engine restart requested");
+    } catch (...) {
+        pt::uwp::BootLog("PLM resume: audio restart callback failed");
+    }
+}
+
 enum class XboxSetupPage : uint8_t { Home, Browser, Settings, Diagnostics };
+
+struct XboxSetupInputLatch {
+    std::array<bool, SDL_GAMEPAD_BUTTON_COUNT> buttons_down{};
+    std::array<bool, SDL_GAMEPAD_BUTTON_COUNT> suppress_button_until_up{};
+    std::array<bool, SDL_SCANCODE_COUNT> keys_down{};
+    std::array<bool, SDL_SCANCODE_COUNT> suppress_key_until_up{};
+
+    bool ButtonDown(SDL_GamepadButton button) {
+        const int index = static_cast<int>(button);
+        if (index < 0 || index >= SDL_GAMEPAD_BUTTON_COUNT || buttons_down[static_cast<size_t>(index)]) return false;
+        buttons_down[static_cast<size_t>(index)] = true;
+        return !suppress_button_until_up[static_cast<size_t>(index)];
+    }
+    void ButtonUp(SDL_GamepadButton button) {
+        const int index = static_cast<int>(button);
+        if (index < 0 || index >= SDL_GAMEPAD_BUTTON_COUNT) return;
+        buttons_down[static_cast<size_t>(index)] = false;
+        suppress_button_until_up[static_cast<size_t>(index)] = false;
+    }
+    bool KeyDown(SDL_Scancode key, bool repeat) {
+        const int index = static_cast<int>(key);
+        if (index < 0 || index >= SDL_SCANCODE_COUNT) return false;
+        const size_t at = static_cast<size_t>(index);
+        if (repeat) {
+            const bool navigation = key == SDL_SCANCODE_UP || key == SDL_SCANCODE_DOWN;
+            return navigation && keys_down[at] && !suppress_key_until_up[at];
+        }
+        if (keys_down[at]) return false;
+        keys_down[at] = true;
+        return !suppress_key_until_up[at];
+    }
+    void KeyUp(SDL_Scancode key) {
+        const int index = static_cast<int>(key);
+        if (index < 0 || index >= SDL_SCANCODE_COUNT) return;
+        keys_down[static_cast<size_t>(index)] = false;
+        suppress_key_until_up[static_cast<size_t>(index)] = false;
+    }
+    void ClearLatchedButtons() {
+        // Preserve physical held state, but do not let the press that changed this screen
+        // activate a control on its destination. The matching UP event rearms that input.
+        for (size_t i = 0; i < buttons_down.size(); ++i) {
+            if (buttons_down[i]) suppress_button_until_up[i] = true;
+        }
+        for (size_t i = 0; i < keys_down.size(); ++i) {
+            if (keys_down[i]) suppress_key_until_up[i] = true;
+        }
+    }
+};
 
 struct XboxFolderEntry {
     std::filesystem::path path;
@@ -10003,6 +10109,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     pt::uwp::BootLog("Phase 1 pt.log opened; warning/error mirror enabled");
     SDL_ShowWindow(app.window);
     pt::uwp::PumpCoreWindowEvents();
+    pt_xbox_register_back_requested();
 
 #ifdef PT_D3D12_GAME
     pt::SetD3D12RunsGame(true);
@@ -10042,6 +10149,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         return 1;
     }
     pt::uwp::BootLog("app.renderer.Init success");
+    XboxRendererLifecycleRegistration renderer_lifecycle(app.renderer);
 
     // Present Frame 0 immediately to satisfy Xbox Series X|S PLM activation watchdog.
     //
@@ -10214,6 +10322,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         auto next_waiting_log = std::chrono::steady_clock::now() + std::chrono::seconds(20);
         XboxSetupPage page = XboxSetupPage::Home;
         XboxFolderBrowser browser;
+        XboxSetupInputLatch setup_input;
         int home_selection = 0;
         int settings_selection = 0;
         bool manual_rescan = false;
@@ -10232,12 +10341,17 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
             }
         }
 
+        const auto set_page = [&](XboxSetupPage next) {
+            if (page == next) return;
+            setup_input.ClearLatchedButtons();
+            page = next;
+        };
         const auto open_browser = [&]() {
             browser.current.clear();
             browser.anchor.clear();
             browser.status.clear();
             RefreshXboxFolderBrowser(browser);
-            page = XboxSetupPage::Browser;
+            set_page(XboxSetupPage::Browser);
         };
         const auto finalize_folder = [&](const std::filesystem::path& selected) {
             chosen_dir = selected;
@@ -10256,8 +10370,16 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
             cancel_worker.store(false, std::memory_order_release);
             worker_done.store(true, std::memory_order_release);
             setup_status = saved ? "Folder saved. Starting P.T. game data..." : "Folder is ready, but its preference could not be saved.";
-            page = XboxSetupPage::Home;
+            set_page(XboxSetupPage::Home);
             pt::uwp::BootLog("bootstrap: selected game folder " + pt::os::PathToUtf8(selected));
+        };
+        const auto enter_browser_folder = [&]() {
+            if (XboxBrowserEnter(browser)) setup_input.ClearLatchedButtons();
+        };
+        const auto back_browser_folder = [&]() {
+            if (browser.current.empty()) return;
+            XboxBrowserBack(browser);
+            setup_input.ClearLatchedButtons();
         };
         const auto choose_browser_folder = [&]() {
             const std::filesystem::path selected = XboxBrowserSelection(browser);
@@ -10286,14 +10408,14 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         const auto change_page = [&](int direction) {
             if (page == XboxSetupPage::Browser) return;
             const int next = NextXboxSetupPage(page_index(), direction);
-            page = next == 0 ? XboxSetupPage::Home : next == 1 ? XboxSetupPage::Settings : XboxSetupPage::Diagnostics;
+            set_page(next == 0 ? XboxSetupPage::Home : next == 1 ? XboxSetupPage::Settings : XboxSetupPage::Diagnostics);
         };
         const auto activate_home = [&]() {
             switch (home_selection) {
             case 0: open_browser(); break;
             case 1: manual_rescan = true; break;
-            case 2: page = XboxSetupPage::Settings; break;
-            case 3: page = XboxSetupPage::Diagnostics; break;
+            case 2: set_page(XboxSetupPage::Settings); break;
+            case 3: set_page(XboxSetupPage::Diagnostics); break;
             default: quit_requested = true; break;
             }
         };
@@ -10330,8 +10452,11 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 ImGui_ImplSDL3_ProcessEvent(&ev);
                 if (ev.type == SDL_EVENT_QUIT) {
                     quit_requested = true;
+                } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+                    setup_input.ButtonUp(static_cast<SDL_GamepadButton>(ev.gbutton.button));
                 } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                     const auto button = static_cast<SDL_GamepadButton>(ev.gbutton.button);
+                    if (!setup_input.ButtonDown(button)) continue;
                     if (page == XboxSetupPage::Browser) {
                         if (button == SDL_GAMEPAD_BUTTON_DPAD_UP) {
                             MoveXboxSelection(browser.selected, browser.entries.size(), -1);
@@ -10340,14 +10465,14 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                             MoveXboxSelection(browser.selected, browser.entries.size(), 1);
                             browser.scroll_pending = true;
                         }
-                        else if (button == SDL_GAMEPAD_BUTTON_SOUTH) XboxBrowserEnter(browser);
+                        else if (button == SDL_GAMEPAD_BUTTON_SOUTH) enter_browser_folder();
                         else if (button == SDL_GAMEPAD_BUTTON_NORTH) choose_browser_folder();
                         else if (button == SDL_GAMEPAD_BUTTON_WEST) {
                             RefreshXboxFolderBrowser(browser);
                             browser.status = "Folder list refreshed.";
                         } else if (button == SDL_GAMEPAD_BUTTON_EAST) {
-                            if (browser.current.empty()) page = XboxSetupPage::Home;
-                            else XboxBrowserBack(browser);
+                            if (browser.current.empty()) set_page(XboxSetupPage::Home);
+                            else back_browser_folder();
                         }
                     } else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
                         const int direction = button == SDL_GAMEPAD_BUTTON_DPAD_UP ? -1 : 1;
@@ -10364,10 +10489,12 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         if (page == XboxSetupPage::Home) manual_rescan = true;
                         else if (page == XboxSetupPage::Diagnostics) pt::uwp::BootLog("diagnostics: refresh requested");
                     } else if (button == SDL_GAMEPAD_BUTTON_EAST) {
-                        if (page == XboxSetupPage::Home) quit_requested = true;
-                        else page = XboxSetupPage::Home;
+                        if (page != XboxSetupPage::Home) set_page(XboxSetupPage::Home);
                     }
+                } else if (ev.type == SDL_EVENT_KEY_UP) {
+                    setup_input.KeyUp(ev.key.scancode);
                 } else if (ev.type == SDL_EVENT_KEY_DOWN) {
+                    if (!setup_input.KeyDown(ev.key.scancode, ev.key.repeat)) continue;
                     const SDL_Keycode key = ev.key.key;
                     if (page == XboxSetupPage::Browser) {
                         if (key == SDLK_UP) {
@@ -10377,14 +10504,14 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                             MoveXboxSelection(browser.selected, browser.entries.size(), 1);
                             browser.scroll_pending = true;
                         }
-                        else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) XboxBrowserEnter(browser);
+                        else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) enter_browser_folder();
                         else if (key == SDLK_Y) choose_browser_folder();
                         else if (key == SDLK_R) {
                             RefreshXboxFolderBrowser(browser);
                             browser.status = "Folder list refreshed.";
                         } else if (key == SDLK_BACKSPACE || key == SDLK_ESCAPE) {
-                            if (browser.current.empty()) page = XboxSetupPage::Home;
-                            else XboxBrowserBack(browser);
+                            if (browser.current.empty()) set_page(XboxSetupPage::Home);
+                            else back_browser_folder();
                         }
                     } else if (key == SDLK_UP || key == SDLK_DOWN) {
                         const int direction = key == SDLK_UP ? -1 : 1;
@@ -10400,7 +10527,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         else if (page == XboxSetupPage::Diagnostics) pt::uwp::BootLog("diagnostics: refresh requested");
                     } else if (key == SDLK_ESCAPE) {
                         if (page == XboxSetupPage::Home) quit_requested = true;
-                        else page = XboxSetupPage::Home;
+                        else set_page(XboxSetupPage::Home);
                     }
                 }
             }
@@ -10521,7 +10648,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     for (const auto& tab : pages) {
                         if (tab.second == page) ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent_hover);
                         else ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
-                        if (ImGui::SmallButton(tab.first)) page = tab.second;
+                        if (ImGui::SmallButton(tab.first)) set_page(tab.second);
                         ImGui::PopStyleColor();
                         ImGui::SameLine(0.0f, 10.0f * ui_scale);
                     }
@@ -10721,7 +10848,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         ImGui::TextDisabled("Select a folder with pt.dat or chunk1.psarc and texture.qar.");
                         if (selected_entry && selected_entry->available && !selected_entry->is_parent &&
                             ImGui::Button("Open selected folder", ImVec2(-1.0f, 58.0f * ui_scale))) {
-                            XboxBrowserEnter(browser);
+                            enter_browser_folder();
                         }
                     }
                     if (!browser.status.empty()) {
@@ -10862,8 +10989,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     hint(pt::ui::XboxAtlasImage::A, "Open");
                     hint(pt::ui::XboxAtlasImage::X, "Rescan");
                     hint(pt::ui::XboxAtlasImage::LB, "Previous page");
-                    hint(pt::ui::XboxAtlasImage::RB, "Next page");
-                    hint(pt::ui::XboxAtlasImage::B, "Exit", true);
+                    hint(pt::ui::XboxAtlasImage::RB, "Next page", true);
                 }
                 ImGui::EndChild();
                 ImGui::PopStyleColor();
@@ -10941,6 +11067,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     }
 
     pt::uwp::BootLogStep("shutdown: renderer and devices");
+    renderer_lifecycle.Reset();
     app.renderer.Shutdown();
     pt::PresenceStop();
     if (app.window) {
@@ -10978,6 +11105,7 @@ int XboxStartupSehFilter(EXCEPTION_POINTERS* info) {
                               ? static_cast<uintptr_t>(info->ContextRecord->Rip)
                               : (info && info->ExceptionRecord ? reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress) : 0);
     const uintptr_t rsp = info && info->ContextRecord ? static_cast<uintptr_t>(info->ContextRecord->Rsp) : 0;
+    if (!pt::uwp::BeginSehCrashLog(rsp)) return EXCEPTION_EXECUTE_HANDLER;
     const uintptr_t module = reinterpret_cast<uintptr_t>(module_base);
     const unsigned long long rva = module && rip >= module ? static_cast<unsigned long long>(rip - module) : 0ull;
     const bool address_known = info && info->ExceptionRecord && info->ExceptionRecord->NumberParameters >= 2;
@@ -10986,7 +11114,7 @@ int XboxStartupSehFilter(EXCEPTION_POINTERS* info) {
     const unsigned long long fault_rva = module && fault_addr >= module ? fault_addr - module : 0ull;
     _snprintf_s(message, sizeof(message), _TRUNCATE,
                 "RunXboxUwpMain SEH exception code=0x%08lx RIP=0x%llx RVA=0x%llx RSP=0x%llx fault_addr=0x%llx fault_rva=0x%llx "
-                "access=%s last_step=\"%s\"",
+                "access=%s stack_bounds=valid last_step=\"%s\"",
                 code, static_cast<unsigned long long>(rip), rva, static_cast<unsigned long long>(rsp), fault_addr, fault_rva,
                 address_known ? (access == 0 ? "read" : access == 1 ? "write" : access == 8 ? "execute" : "?") : "?", pt::uwp::LastStep());
     pt::uwp::BootLog(message);

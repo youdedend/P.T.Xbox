@@ -107,6 +107,8 @@ public:
     }
     float DisplayPeak() const { return d3d12_ ? d3d12_display_peak_ : ctx_.display_peak_nits; }
     void RecheckOutput();
+    // PLM suspend hook: give the D3D12/DXGI runtime a chance to trim device allocations.
+    void TrimForSuspend();
     void ImGuiNewFrame();
     bool SaveScreenshot(const std::filesystem::path& path, glm::vec4 crop = {0.0f, 0.0f, 1.0f, 1.0f}, bool background = false, bool hdr_copy = true);
     void FinishScreenshots();

@@ -80,6 +80,9 @@ public:
     virtual void SetVsync(bool vsync) { (void)vsync; }
     virtual void SetFrameGenInputs(const FrameGenInputs& inputs) = 0;
     virtual void* NativeDevice() const = 0;
+    // UWP PLM suspend hook. Implementations trim an available IDXGIDevice3 interface;
+    // D3D12 runtimes that do not expose it can safely report false.
+    virtual bool TrimForSuspend() { return false; }
     virtual void* NativeQueue() const = 0;
     virtual bool WrapRenderTarget(void* resource, gpu::Format format, gpu::Extent2D extent, ImageResource& out) = 0;
     virtual bool CheckRootSignature(const std::string& shader_dir, std::string& report) const = 0;

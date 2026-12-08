@@ -7,7 +7,9 @@
 
 #include <xaudio2.h>
 
+#include <algorithm>
 #include <cstring>
+#include <mutex>
 
 #include "engine/core/log.h"
 
@@ -36,6 +38,26 @@ const char* HResultName(long result) {
 
 IXAudio2* Engine(void* raw) { return static_cast<IXAudio2*>(raw); }
 IXAudio2SourceVoice* SourceVoice(void* raw) { return static_cast<IXAudio2SourceVoice*>(raw); }
+
+std::mutex g_active_engines_mutex;
+std::vector<XAudio2Output*> g_active_engines;
+bool g_engines_suspended = false;
+
+void RegisterActiveEngine(XAudio2Output* output) {
+    if (!output) return;
+    std::lock_guard lock(g_active_engines_mutex);
+    if (std::find(g_active_engines.begin(), g_active_engines.end(), output) == g_active_engines.end()) {
+        g_active_engines.push_back(output);
+    }
+    // Open can overlap a PLM transition. If it finished after the suspend notification,
+    // immediately stop the just-created engine instead of leaving audio running in the background.
+    if (g_engines_suspended) output->StopEngine();
+}
+
+void UnregisterActiveEngine(XAudio2Output* output) {
+    std::lock_guard lock(g_active_engines_mutex);
+    std::erase(g_active_engines, output);
+}
 
 }  // namespace
 
@@ -80,6 +102,7 @@ void XAudio2Output::Log(const char* text) const {
 bool XAudio2Output::Open(uint32_t sample_rate, uint32_t channels, RenderFunction render) {
     Close();
     closing_.store(false, std::memory_order_release);
+    engine_stopped_.store(false, std::memory_order_release);
     render_ = std::move(render);
     sample_rate_ = sample_rate;
     channels_ = channels;
@@ -162,6 +185,7 @@ bool XAudio2Output::Open(uint32_t sample_rate, uint32_t channels, RenderFunction
         return false;
     }
 
+    RegisterActiveEngine(this);
     LogInfo("audio: xaudio2: playing -- {} Hz, {} ch, {} buffers of {} frames ({} ms each)", sample_rate_,
             channels_, kRingBuffers, kBufferFrames, (kBufferFrames * 1000) / sample_rate_);
     return true;
@@ -202,8 +226,10 @@ bool XAudio2Output::SubmitBuffer(void* buffer, uint32_t frames) {
 
 void XAudio2Output::Close() {
     // Stop refills first, then detach the callback, so no mixer thread can re-enter the ring
-    // while it is being freed.
+    // while it is being freed. Unregister under the same lock held by the PLM callbacks so the
+    // engine cannot be stopped or restarted while its COM object is being destroyed.
     closing_.store(true, std::memory_order_release);
+    UnregisterActiveEngine(this);
 
     if (source_voice_ != nullptr) {
         auto* source = SourceVoice(source_voice_);
@@ -228,6 +254,45 @@ void XAudio2Output::Close() {
     ring_.clear();
     render_ = {};
     device_name_.clear();
+    engine_stopped_.store(false, std::memory_order_release);
+}
+
+bool XAudio2Output::StopEngine() {
+    if (engine_ == nullptr) return false;
+    if (engine_stopped_.exchange(true, std::memory_order_acq_rel)) return true;
+    Engine(engine_)->StopEngine();
+    LogInfo("audio: xaudio2: engine stopped for UWP suspension");
+    return true;
+}
+
+bool XAudio2Output::StartEngine() {
+    if (engine_ == nullptr) return false;
+    if (!engine_stopped_.exchange(false, std::memory_order_acq_rel)) return true;
+    const HRESULT hr = Engine(engine_)->StartEngine();
+    if (FAILED(hr)) {
+        engine_stopped_.store(true, std::memory_order_release);
+        LogWarn("audio: xaudio2: StartEngine on UWP resume failed hr=0x{:08X} ({})",
+                static_cast<unsigned long>(hr), HResultName(hr));
+        return false;
+    }
+    LogInfo("audio: xaudio2: engine restarted after UWP resume");
+    return true;
+}
+
+void SuspendActiveEngines() noexcept {
+    std::lock_guard lock(g_active_engines_mutex);
+    g_engines_suspended = true;
+    for (XAudio2Output* output : g_active_engines) {
+        if (output) output->StopEngine();
+    }
+}
+
+void ResumeActiveEngines() noexcept {
+    std::lock_guard lock(g_active_engines_mutex);
+    g_engines_suspended = false;
+    for (XAudio2Output* output : g_active_engines) {
+        if (output) output->StartEngine();
+    }
 }
 
 }  // namespace pt::audio::uwp

@@ -20,6 +20,16 @@ namespace pt::audio {
 
 AudioOutput::AudioOutput() = default;
 
+#ifdef PT_XBOX_UWP
+void SuspendXboxAudio() noexcept {
+    uwp::SuspendActiveEngines();
+}
+
+void ResumeXboxAudio() noexcept {
+    uwp::ResumeActiveEngines();
+}
+#endif
+
 AudioOutput::~AudioOutput() {
     Close();
 }

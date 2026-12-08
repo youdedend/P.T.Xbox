@@ -242,6 +242,9 @@ class InputDevice {
 public:
     void Init();
     void Shutdown();
+    // Drop pending edges and ignore currently held pad buttons until their UP events. Used
+    // when Xbox bootstrap/setup input hands control to gameplay.
+    void ClearLatchedButtons();
     void ProcessEvent(const SDL_Event& event);
     InputState Poll(bool keyboard_free, MouseUse mouse, bool pads_free = true);
     void SetRumble(uint8_t large_motor, uint8_t small_motor);
@@ -297,6 +300,7 @@ private:
         uint32_t event_raw = 0;
         uint64_t last_used = 0;
         PromptStyle style;
+        bool suppress_back_button_until_up = false;
         uint32_t previous_gouge = 0;
         bool previous_voice_chord = false;
         bool trigger_rumble_supported = false;
@@ -330,6 +334,8 @@ private:
     float mouse_dy_ = 0.0f;
     uint32_t previous_held_ = 0;
     uint32_t previous_raw_ = 0;
+    uint32_t suppressed_pad_buttons_ = 0;
+    bool suppress_new_pad_buttons_ = false;
     bool previous_gouge_key_ = false;
     bool previous_house_key_ = false;
     bool previous_support_key_ = false;

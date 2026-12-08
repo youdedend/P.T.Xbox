@@ -40,6 +40,8 @@ public:
 
     // Stops and tears everything down. Safe to call twice, and safe on a half-opened instance.
     void Close();
+    bool StopEngine();
+    bool StartEngine();
 
     bool IsOpen() const { return source_voice_ != nullptr; }
     uint32_t Channels() const { return channels_; }
@@ -68,6 +70,7 @@ private:
     // Set while Close() tears the ring down, so a mixer-thread refill cannot resubmit into a
     // voice that is being destroyed.
     std::atomic<bool> closing_{false};
+    std::atomic<bool> engine_stopped_{false};
 
     RenderFunction render_;
     uint32_t channels_ = 2;
@@ -79,5 +82,10 @@ private:
     std::atomic<uint64_t> rendered_buffers_{0};
     std::string device_name_;
 };
+
+// PLM callbacks operate on the active UWP XAudio2 engine(s) without exposing IXAudio2 to
+// the C++/CX shell translation unit.
+void SuspendActiveEngines() noexcept;
+void ResumeActiveEngines() noexcept;
 
 }

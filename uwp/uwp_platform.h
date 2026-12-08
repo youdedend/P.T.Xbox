@@ -122,6 +122,9 @@ inline void BootLog(const std::string& message) { BootLog(message.c_str()); }
 // faulting process.
 void Step(const char* label) noexcept;
 const char* LastStep() noexcept;
+// Enter the one-shot SEH breadcrumb handler only when the faulting x64 RSP is inside
+// the current thread's TEB stack bounds. A recursive fault is suppressed as well.
+bool BeginSehCrashLog(uintptr_t rsp) noexcept;
 // Logs "<label> enter" (flushed) and records it as the current step.
 void BootLogStep(const char* label);
 

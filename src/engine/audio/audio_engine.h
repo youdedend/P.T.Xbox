@@ -13,6 +13,11 @@ struct SDL_AudioStream;
 
 namespace pt::audio {
 
+#ifdef PT_XBOX_UWP
+void SuspendXboxAudio() noexcept;
+void ResumeXboxAudio() noexcept;
+#endif
+
 class SpatialOutput;
 #ifdef PT_XBOX_UWP
 namespace uwp {

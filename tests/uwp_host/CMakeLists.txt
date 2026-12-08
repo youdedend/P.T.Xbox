@@ -55,3 +55,17 @@ if(MSVC)
 else()
   target_compile_options(d3d12_adapter_select_test PRIVATE -Wall -Wextra -Werror)
 endif()
+
+# D3D12 fence status is platform-independent. Keep the device-removed UINT64_MAX sentinel
+# from accidentally being treated as a completed retirement value.
+add_executable(d3d12_fence_status_test
+  "${PT_REPO_ROOT}/tests/uwp_host/d3d12_fence_status_test.cpp")
+
+target_include_directories(d3d12_fence_status_test PRIVATE
+  "${PT_REPO_ROOT}/src")
+
+if(MSVC)
+  target_compile_options(d3d12_fence_status_test PRIVATE /W4 /WX /utf-8 /EHsc)
+else()
+  target_compile_options(d3d12_fence_status_test PRIVATE -Wall -Wextra -Werror)
+endif()

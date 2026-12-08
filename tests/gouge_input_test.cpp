@@ -23,6 +23,14 @@ int main(){
           "Steam prompts use project-owned face, shoulder and menu glyphs");
     check(pads.Attach(0,"steam"),"virtual Steam Deck controller attaches");poll();
     check(input.Prompts().device==pt::PromptDevice::Steam&&input.Prompts().faces==std::array<char,4>{'A','B','X','Y'},"Steam controller selects Steam prompts with A/B/X/Y labels");
+    pads.SetButton(0,"south",true);poll();
+    input.ClearLatchedButtons();
+    const pt::InputState held_after_transition=poll();
+    check((held_after_transition.pressed&pt::kPadAction)==0&&(held_after_transition.raw_pressed&pt::kRawCross)==0,
+          "clearing latched inputs across a screen transition does not replay a held A button");
+    pads.SetButton(0,"south",false);poll();pads.SetButton(0,"south",true);
+    check((poll().pressed&pt::kPadAction)!=0,"releasing and pressing A again rearms input after a screen transition");
+    pads.SetButton(0,"south",false);poll();
     SDL_Event mouse_motion{};mouse_motion.type=SDL_EVENT_MOUSE_MOTION;mouse_motion.motion.xrel=20;input.ProcessEvent(mouse_motion);
     poll(pt::MouseUse::Look);
     check(input.Prompts().device==pt::PromptDevice::Steam,"mouse-look motion does not replace controller prompts during play");

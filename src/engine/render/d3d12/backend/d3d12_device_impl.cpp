@@ -1,5 +1,6 @@
 #include "engine/platform/os.h"
 #include "engine/render/d3d12/backend/d3d12_internal.h"
+#include "engine/render/d3d12/fence_status.h"
 
 #include <D3D12MemAlloc.h>
 #ifdef PT_XBOX_UWP
@@ -494,6 +495,23 @@ bool DeviceImpl::Init(std::string& error) {
     return true;
 }
 
+bool DeviceImpl::TrimForSuspend() {
+    if (bridge_.Get() == nullptr) return false;
+    ComPtr<IDXGIDevice3> dxgi_device;
+    const HRESULT hr = bridge_.Get()->QueryInterface(IID_PPV_ARGS(&dxgi_device));
+    if (FAILED(hr) || !dxgi_device) {
+#ifdef PT_XBOX_UWP
+        uwp::BootLog("PLM suspend: D3D12 device does not expose IDXGIDevice3; Trim unavailable");
+#endif
+        return false;
+    }
+    dxgi_device->Trim();
+#ifdef PT_XBOX_UWP
+    uwp::BootLog("PLM suspend: IDXGIDevice3::Trim completed");
+#endif
+    return true;
+}
+
 std::string DeviceImpl::RuntimeDescription() const {
 #ifdef PT_XBOX_UWP
     return "Xbox UWP inbox DirectX 12 runtime (FL 11_0, SM 6.4)";
@@ -779,7 +797,15 @@ void DeviceImpl::WaitValue(uint64_t value) {
     if (!fence_) {
         return;
     }
-    if (fence_->GetCompletedValue() >= value || !event_) {
+    uint64_t completed = fence_->GetCompletedValue();
+    if (pt::d3d12::FenceValueReached(completed, value)) {
+        return;
+    }
+    if (pt::d3d12::FenceDeviceRemoved(completed)) {
+        DeviceLost("a frame fence wait");
+        return;
+    }
+    if (!event_) {
         return;
     }
     const auto wait_started = std::chrono::steady_clock::now();
@@ -797,7 +823,10 @@ void DeviceImpl::WaitValue(uint64_t value) {
             break;
         }
         ResetEvent(event_);
-        fence_->SetEventOnCompletion(value, event_);
+        if (FAILED(fence_->SetEventOnCompletion(value, event_))) {
+            waited = WAIT_FAILED;
+            break;
+        }
         if (test_late_fence_ && --test_late_fence_ == 0) {
             LogWarn("d3d12: test: the wait for fence value {} ends as one that ran out (PT_D3D12_TEST_LATE_FENCE)", value);
             test_late = true;
@@ -805,27 +834,38 @@ void DeviceImpl::WaitValue(uint64_t value) {
             break;
         }
         waited = WaitForSingleObject(event_, static_cast<DWORD>(fence_timeout_ms - spent));
-        if (waited != WAIT_OBJECT_0 || fence_->GetCompletedValue() >= value) {
+        completed = fence_->GetCompletedValue();
+        if (waited != WAIT_OBJECT_0 || pt::d3d12::FenceDeviceRemoved(completed) ||
+            pt::d3d12::FenceValueReached(completed, value)) {
             break;
         }
     }
     ++counters_.fence_waits;
     counters_.fence_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait_started).count();
-    if (fence_->GetCompletedValue() < value) {
+    completed = fence_->GetCompletedValue();
+    if (!pt::d3d12::FenceValueReached(completed, value)) {
         std::string reason;
-        if (!bridge_.Removed(&reason)) {
+        bool device_removed = pt::d3d12::FenceDeviceRemoved(completed) || bridge_.Removed(&reason);
+        if (!device_removed) {
             if (!test_late) {
                 LogError("d3d12 backend: the GPU did not reach fence value {} within {} ms (completed {})", value,
-                         fence_timeout_ms, fence_->GetCompletedValue());
+                         fence_timeout_ms, completed);
             }
 #ifndef PT_XBOX_UWP
-            for (int i = 0; i < 100 && !bridge_.Removed(&reason) && fence_->GetCompletedValue() < value; ++i) {
+            for (int i = 0; i < 100; ++i) {
+                completed = fence_->GetCompletedValue();
+                if (pt::d3d12::FenceDeviceRemoved(completed) || pt::d3d12::FenceValueReached(completed, value) ||
+                    bridge_.Removed(&reason)) {
+                    break;
+                }
                 Sleep(100);
             }
+            completed = fence_->GetCompletedValue();
+            device_removed = pt::d3d12::FenceDeviceRemoved(completed) || bridge_.Removed(&reason);
 #endif
         }
-        if (fence_->GetCompletedValue() < value || bridge_.Removed()) {
-            hung_ = !bridge_.Removed();
+        if (!pt::d3d12::FenceValueReached(completed, value) || device_removed) {
+            hung_ = !device_removed;
             DeviceLost("a frame fence wait");
         } else {
             LogWarn("d3d12 backend: fence value {} was reached late, the device is not removed", value);
@@ -836,9 +876,12 @@ void DeviceImpl::WaitValue(uint64_t value) {
 
 void DeviceImpl::Collect() {
     const uint64_t done = fence_ ? fence_->GetCompletedValue() : UINT64_MAX;
+    if (fence_ && pt::d3d12::FenceDeviceRemoved(done)) {
+        return;
+    }
     std::vector<Garbage> keep;
     for (Garbage& g : garbage_) {
-        if (g.value > done) {
+        if (fence_ && !pt::d3d12::FenceValueReached(done, g.value)) {
             keep.push_back(std::move(g));
             continue;
         }
@@ -1022,7 +1065,9 @@ void DeviceImpl::ReapDeferred(bool wait) {
         if (wait) {
             WaitValue(d.value);
         }
-        if (!fence_ || fence_->GetCompletedValue() >= d.value) {
+        const uint64_t completed = fence_ ? fence_->GetCompletedValue() : UINT64_MAX;
+        const bool retired = !fence_ || pt::d3d12::FenceValueReached(completed, d.value);
+        if (retired) {
             DestroyBuffer(d.staging);
         } else {
             keep.push_back(std::move(d));

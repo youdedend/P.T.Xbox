@@ -665,6 +665,12 @@ void Renderer::RecheckOutput() {
     if (window_) swapchain_dirty_ = true;
 }
 
+void Renderer::TrimForSuspend() {
+#ifdef _WIN32
+    if (d3d12_) (void)d3d12_->TrimForSuspend();
+#endif
+}
+
 void Renderer::SetVsync(bool enabled) {
     if(settings_.vsync == enabled) return;
     settings_.vsync = enabled;

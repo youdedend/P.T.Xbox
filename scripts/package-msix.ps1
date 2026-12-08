@@ -37,13 +37,14 @@ function Find-WindowsKitTool([string]$ToolName) {
 
 function Copy-UwpVcLibs([string]$StageDir, [string]$BuildConfig) {
     $flavor = if ($BuildConfig -eq "Debug") { "Debug" } else { "Retail" }
+    $wantDebug = ($BuildConfig -eq "Debug")
+    $required = @("vccorlib140_app.dll", "msvcp140_app.dll", "vcruntime140_app.dll", "vcruntime140_1_app.dll")
     $searchRoots = @(
         "${env:ProgramFiles(x86)}\Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs\14.0\Appx\$flavor\x64",
         "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC",
         "${env:ProgramFiles}\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC",
         "${env:ProgramFiles}\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC"
     )
-    $wantDebug = ($BuildConfig -eq "Debug")
     foreach ($root in $searchRoots) {
         if (-not (Test-Path $root)) { continue }
         $appx = Get-ChildItem -Path $root -Filter "Microsoft.VCLibs*.appx" -Recurse -ErrorAction SilentlyContinue |
@@ -62,16 +63,48 @@ function Copy-UwpVcLibs([string]$StageDir, [string]$BuildConfig) {
             }
             Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
             Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
-            $required = @("vccorlib140_app.dll", "msvcp140_app.dll", "vcruntime140_app.dll", "vcruntime140_1_app.dll")
             $missing = @($required | Where-Object { -not (Test-Path (Join-Path $StageDir $_)) })
             if ($missing.Count -gt 0) {
-                throw "[package-msix] UWP VCLibs package $($appx.Name) did not stage required runtime DLLs: $($missing -join ', ')"
+                Write-Host "[package-msix] UWP VCLibs package $($appx.Name) is missing: $($missing -join ', '); checking other runtime sources"
+            } else {
+                Write-Host "[package-msix] Bundled required UWP VCLibs ($flavor x64) from $($appx.Name)"
+                return
             }
-            Write-Host "[package-msix] Bundled required UWP VCLibs ($flavor x64) from $($appx.Name)"
-            return
         }
     }
-    throw "[package-msix] Microsoft.VCLibs.x64.14.00.appx not found; refusing to produce a package without bundled UWP CRT runtime DLLs."
+
+    # Newer hosted Windows runners may have the Retail Store VCLibs framework installed but no
+    # Microsoft.VCLibs*.appx in the SDK or VS redist trees. Package the app-local *_app.dll files
+    # directly from that installed framework as a fallback; never substitute the Retail CRT for a
+    # Debug build, which needs the matching debug runtime.
+    if (-not $wantDebug) {
+        $windowsApps = Join-Path $env:ProgramFiles "WindowsApps"
+        $installedPattern = Join-Path $windowsApps "Microsoft.VCLibs.140.00_*_x64__8wekyb3d8bbwe"
+        $installedPackages = @(Get-ChildItem -Path $installedPattern -Directory -ErrorAction SilentlyContinue |
+            Sort-Object {
+                $versionMatch = [regex]::Match($_.Name, '^Microsoft\.VCLibs\.140\.00_(?<version>[^_]+)_x64__8wekyb3d8bbwe$')
+                if ($versionMatch.Success) {
+                    try { [version]$versionMatch.Groups['version'].Value } catch { [version]'0.0' }
+                } else {
+                    [version]'0.0'
+                }
+            } -Descending)
+        foreach ($package in $installedPackages) {
+            $packageDlls = @(Get-ChildItem -Path $package.FullName -Filter "*_app.dll" -File -Recurse -ErrorAction SilentlyContinue)
+            $available = @($packageDlls | ForEach-Object { $_.Name } | Sort-Object -Unique)
+            $missing = @($required | Where-Object { $_ -notin $available })
+            if ($missing.Count -eq 0) {
+                foreach ($dll in $packageDlls) {
+                    Copy-Item $dll.FullName (Join-Path $StageDir $dll.Name) -Force
+                }
+                Write-Host "[package-msix] Bundled required UWP VCLibs (Retail x64) from installed Store framework $($package.Name)"
+                return
+            }
+            Write-Host "[package-msix] Installed VCLibs package $($package.Name) is missing: $($missing -join ', '); trying an older installed version"
+        }
+    }
+
+    throw "[package-msix] Microsoft.VCLibs.x64.14.00.appx not found and no usable installed Store VCLibs package was available; refusing to produce a package without bundled UWP CRT runtime DLLs."
 }
 
 $absBuildDir = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $repoRoot $BuildDir }

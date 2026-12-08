@@ -1,4 +1,4 @@
-# Xbox Series X|S Dev Mode (UWP) — Mandatory Pre-Flight Gates & 26 Verified Hardware Landmines
+# Xbox Series X|S Dev Mode (UWP) — Mandatory Pre-Flight Gates, 55 Verified Hardware Landmines & P.T.Xbox Lessons
 
 > **MANDATORY FOR ALL CONTRIBUTORS & AI AGENTS:** Read this entire checklist before writing or shipping any Xbox UWP code. Every rule below was verified on real **Xbox Series S / Series X Developer Mode** hardware.
 
@@ -24,7 +24,7 @@
 6. **Auto-scan `D:\DevelopmentFiles` + USB** and validate folder writability before saving caches.
 
 ### Gate C — First-Try-Green GitHub Actions UWP CI Gate (Zero Wasted Runs)
-*(Full 15-item catalog in `references/ci-uwp-failure-playbook.md`)*
+*(Full 33-item catalog: [local CI failure playbook](../references/ci-uwp-failure-playbook.md), synced from upstream `xbox-uwp-playbook` commit `87802ee448bfb1d4998cf2553d60cf200c9548f4`.)*
 1. Stage manifest strictly as **`AppxManifest.xml`** (strict XML order: `Identity`→`Properties`→`Dependencies`→`Resources`→`Applications`→`Capabilities`, `<rescap:Capability>` last).
 2. Explicitly select **`...\x64\{makeappx,signtool}.exe`** (never blind `-Recurse`), find `dumpbin` via `vswhere`, never pass `signtool /td` without `/tr`, and never let PowerShell pipes swallow `$LASTEXITCODE`.
 3. Compile `/ZW` files as **C++17** (never C++20), define **`NOMINMAX`** + **`_CRT_SECURE_NO_WARNINGS`**, build Lua 5.1 with **`-DLUA_ANSI`**, guard ImGui `ShowWindow` + SDL3 HIDAPI `LoadLibraryA`, and use HLSL **`mad()`** (not `fma()`).
@@ -32,7 +32,7 @@
 
 ---
 
-## 15 Verified Live Xbox Series S/X Hardware Landmines
+## 55 Verified Live Xbox Series S/X Hardware Landmines
 
 1. **C++/WinRT `CoreApplication::Run` stack fastfail:** Never pass a stack-allocated `winrt::implements` (`GameViewSource{}`) — always `winrt::make<T>()`. In C++/CX (`/ZW`), always annotate `WinMain` with `[Platform::MTAThread]`.
 2. **D3D12MA v3 `pAdapter` & `SetResource(nullptr)` bugs:** `D3D12MA::CreateAllocator` requires non-null `pAdapter` (`IDXGIAdapter*`) or returns `E_INVALIDARG`. Never call `allocation->SetResource(nullptr)` when `ppvResource == nullptr`; use the two-reference pattern (`IID_PPV_ARGS(&raw)`). Fall back from `ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED` to `ALLOCATOR_FLAG_NONE`.
@@ -56,8 +56,51 @@
 13. **Xbox threading & audio timing:** Pin GPU thread to its own core (SMT sibling idle), guest threads at normal priority, GPU/interrupt threads above normal. For guest sleeps ≥ 2 OS ticks, sleep 1 tick early then yield. Queue Windows APC signals to a dispatcher thread instead of spawning threads in APC.
 14. **Precompile ordering & ubershader caps:** Build largest pipelines first (and on idle GPU core) before gameplay; cap ubershader texgen/dual-src/early-depth permutations on Xbox.
 15. **ATRAC9 & storage hygiene:** Pad split ATRAC9 decode buffers with 16 spare bytes; retry transient USB save writes for up to 2s; auto-discover `D:\DevelopmentFiles` in addition to USB.
+16. **NEVER enable `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` / `DXGI_PRESENT_ALLOW_TEARING` on Xbox UWP `CoreWindow` swapchains (`P.T.Xbox` live Series S):** Toggling VSync OFF with tearing triggers instant `0x887A0005` → `0x887A0007` (`DXGI_ERROR_DEVICE_RESET`) on `SraKmd_arden`. Always return `false` from `TearingSupported()` on UWP and toggle VSync solely via `Present(sync_interval, 0)` (`1` vs `0`) without destroying/recreating the swapchain.
+17. **SDL3 WASAPI deadlocks indefinitely on Xbox UWP — use native XAudio2 2.9 (`P.T.Xbox` live Series S):** `WASAPI_ProxyToManagementThread` waits unbounded on `task_complete_sem` even if inner activation waits are bounded. Always route Xbox UWP audio through native **XAudio2 2.9** (`xaudio2.lib`, opens in ~43 ms).
+18. **Whole-console Xbox Series S lockup from uncapped guest threads, `cp-backlog`, & self-blocking watchdogs (`BloodborneXbox` live Series S):** Never expose 100% of logical cores to guest thread pools (`sched_getaffinity` / `SetThreadAffinityMask`). Reserve **2 OS/UI/Watchdog cores** (`Core 0` for `TIME_CRITICAL` lock-free watchdog + separate dead-man switch, `Core 1` for UI/Present), clamp guest threads to `<= 4` cores on Series S, cap `cp-backlog <= 2`, and NEVER call blocking USB `FlushFileBuffers` inside the watchdog thread itself (skip USB mirror during emergency exit).
+19. **WinRT `FolderPicker` is unreliable on Xbox Dev Mode — use a built-in 10-foot USB Folder Browser:** Enumerate `E:\`, `D:\`, and `LocalState` directly with `FindFirstFileExFromAppW` / `CreateFile2FromAppW`, accept **ANY custom folder** chosen by the user (never enforce a rigid hardcoded directory name), and persist the selected path atomically in `LocalState`.
+20. **Device Portal 0-byte / locked log downloads (`DemonSoulsXbox` live Series S):** Always open boot/runtime logs with `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` and flush per line so Device Portal can download them cleanly while the app is still running.
+21. **`boost::icl::interval_set::size()` is byte cardinality, NOT interval count (`GR2TOXBOX` live Series S):** Calling `.size()` on a 2 GiB guest region returns `2,147,483,648` and triggers a 14 TB `std::bad_alloc`! Always use `.iterative_size()` or `separate_interval_set` / fixed arrays.
+22. **DRED returns EMPTY (`0 command lists`) on `SraKmd_arden` AND adds 2–5% overhead (`jadyx` live Series X|S):** Keep DRED **OFF** by default (`dred=0`, opt-in only) and maintain your own lightweight 128-entry CPU submit ring (fence, PSO/shader hashes, ops) to diagnose `0x887A0006` (`DXGI_ERROR_DEVICE_HUNG`).
+23. **Destroying D3D12 `Scheduler`/`Renderer` after `0x887A0006` crashes inside `umd12ddi_arden.dll+0x30363` (`jadyx` live Series X|S):** After a GPU hang or `DEVICE_REMOVED`, NEVER run normal D3D12 allocator/command-list destructors — flush logs and `TerminateProcess` cleanly! Also NEVER treat `GetCompletedValue() == UINT64_MAX` as completed retirement.
+24. **`CreateCommittedResource` hitches (`438.7 ms` → `12.4 ms`, 35× faster with Placed Texture Pools) (`jadyx`):** Every `CreateCommittedResource` creates an implicit heap + residency. Use `CreatePlacedResource` inside 64 MiB DEFAULT pools (separating Normal vs RT/DS for Resource Heap Tier 1), collect retired ranges BEFORE growing new heaps, and allocate compact aligned heaps under `>4,600 MiB` memory pressure.
+25. **Lazy RTV/DSV & special SRV creation (`-96.2%` CPU view hitch) (`jadyx`):** Only create RTV/DSV for attachment views (not shader-only views), and lazily materialize 3D-as-2D-array SRVs on first shader use (`68.3 ms` → `2.6 ms` for 724 views).
+26. **Xbox D3D12 Sampler, InputLayout, & Command-List Reset traps (`jadyx` live Series X|S):**
+    - Samplers MUST enforce `MaxLOD >= MinLOD` on Xbox Series.
+    - Unaligned `RGBA8_UNORM` vertex attributes (e.g. offset 14) fail `CreateInputLayout` — split into two `RG8_UNORM` elements (offsets 14 & 16) without repacking buffers.
+    - Graphics & Compute share `SetPipelineState` on a command list; centralize PSO tracking and clear BOTH PSO cache and `SetDescriptorHeaps` after every `CommandList->Reset()`.
+27. **Mesa `spirv_to_dxil` NULL-deref (`spirv_to_dxil+0x403d`) & OOM NULL-deref (`util/ralloc.c`) (`jadyx`):** Mesa unconditionally dereferences `debug_options` and `logger` (always pass zero-initialized structs, NEVER `nullptr`), and under `<100 MiB` RAM headroom (`5045/5120 MiB`) `ralloc` returns `NULL` inside `CompilePipeline` — reclaim retired heaps BEFORE shader compilation!
+28. **Pressing `B` on Xbox controller closes the entire UWP app unless `BackRequested` is handled (`TTT2-UWP`):** On Xbox UWP, `B` fires `SystemNavigationManager::BackRequested` and terminates the app if unhandled. Always register `SystemNavigationManager::GetForCurrentView().BackRequested([](auto&&, auto&& a){ a.Handled(true); })` on startup!
+29. **`GetFinalPathNameByHandle()` returns empty string on Xbox UWP & AppContainer cannot inspect junctions above `LocalState` (`TTT2-UWP`):** Skip reparse-point/attribute checks on ancestor directories above `LOCALAPPDATA` (`Q:\Users\...`), and never rely on `GetFinalPathNameByHandle()` on Xbox.
+30. **4 background shader warm-up workers starve gameplay on Xbox Dev Mode (`TTT2-UWP`):** Dev Mode exposes 4 physical cores / 8 threads; 4 warm-up workers drop games to 30 FPS even when frames are ready. During active gameplay, cap background shader/asset warm-up to **1 thread at `THREAD_PRIORITY_IDLE`**.
+31. **`LocalState` (`Q:`) has limited free space — store large multi-hundred-MB caches on USB (`E:`) (`rpcs3-xbox`):** Put heavy shader/recompiled-code caches on the drive with the most free space (typically the user's USB drive `E:\`) with graceful fallback to `LocalState`.
+32. **5 GB Memory-Pressure Survival Pattern (`Cemu-UWP`):** Under memory pressure: (a) evict cold textures, (b) split large uploads & submit early, (c) retry failed texture allocations after evicting cold textures, (d) throttle concurrent pipeline compiles near the limit, and (e) call `HeapCompact()` on the process heap.
+33. **Reinstalls can reset App Mode (1 GB) vs Game Mode (5 GB) — enable global Dev Home toggle (`Tiramisu` / `rpcs3-xbox`):** Instruct users to turn ON `Settings → Dev Home → "Treat UWP apps as games by default"` once so reinstalled packages never silently revert to the 1 GB App Mode cap!
+34. **Zero-VCLibs Static CRT Option (`TTT2-UWP`) & Native Xbox On-Screen Keyboard (`CoreTextEditContext` + `InputPane`):** Linking with static CRT (`/MT` + `/NODEFAULTLIB` + `WindowsApp.lib`) eliminates the `Microsoft.VCLibs.x64.14.00.appx` activation dependency completely; for text entry, use `CoreTextEditContext` + `InputPane` with an in-app controller keyboard fallback.
+35. **`CoreWindow` ALWAYS lies `1920×1080` at 4K & 200% default UWP scaling breaks input (`PPSSPP`, `microsoft-ui-xaml#9231`):** Call `ApplicationViewScaling::TrySetDisableLayoutScaling(true)` on Xbox (`Windows.Xbox`) and query `HdmiDisplayInformation::GetCurrentDisplayMode()` for true 4K output resolution.
+36. **`WebView2` on Xbox UWP NEVER receives Gamepad API input (`WebView2Feedback#4366`, `Cartridge`):** Any WebView2-based UWP shell must poll `Windows.Gaming.Input.Gamepad` natively in C++ and forward state to JS at 60 Hz.
+37. **Fastmem section aliasing double-counts against Xbox's 5,120 MiB commit limit (`jadyx` live Series X|S):** Full 4 GiB section-aliased fastmem hits `ERROR_NOT_ENOUGH_MEMORY` above ~0.5 GiB DRAM on Series; prefer private demand-commit or clean page-table JIT on Xbox UWP.
+38. **Every tiny `CreateCommittedResource` wastes at least 64 KiB (`jadyx`):** Never allocate thousands of 256 B – 4 KiB buffers/textures as committed resources on Xbox D3D12 — sub-allocate from shared pools/rings or `CreatePlacedResource`.
+39. **Crash-handler re-entrancy & RSP stack-bounds guard (`Cemu-UWP` / `Eden-UWP`):** Guard SEH/VEH crash loggers with an atomic re-entrancy flag and ONLY scan the stack when `RSP` lies within the thread's TEB stack bounds (prevents recursive crash-in-crash that wipes the log).
+40. **Clamp shader precompiler threads to `<= 2` on Xbox (`Dolphin` `XboxUberShaderWorkarounds.cpp`):** Never spawn `hardware_concurrency()` shader compiler threads on Xbox UWP — clamping `MAX_COMPILER_THREADS = 2` prevents overwhelming `SraKmd_arden`.
+41. **Call `IDXGIDevice3::Trim()` AND `IXAudio2::StopEngine()` on `Suspending` (`Resuming` -> `StartEngine()`):** Failing to `Trim()` before completing the PLM `Suspending` deferral causes Xbox OS to terminate the app instead of suspending cleanly; stopping/restarting XAudio2 prevents post-Guide audio glitches/hangs.
+42. **`R11G11B10_FLOAT` HDR target `NaN`/`Inf` bloom corruption (`jadyx`):** Unsanitized `NaN`/`Inf` outputs written to `R11G11B10_FLOAT` HDR targets spread black/white boxes across the entire screen during post-processing — clamp/sanitize shader outputs (`isfinite`).
+43. **D3D12 has zero native `ASTC` support — decode on GPU compute to `BC3` (`jadyx`):** CPU-decoding ASTC to `RGBA8` causes huge frame hitches and 4× VRAM bloat under Xbox's 5,120 MiB ceiling; transcode ASTC on GPU compute straight to `BC3`.
+44. **Never bundle >4 GB inside MSIX (`osslsigncode` limit) & NEVER auto-rescan USB on a 30s timer (`Tiramisu`):** `osslsigncode` fails above 4 GB (keep game dumps on USB/`LocalState`), and background 30s USB rescans freeze the launcher — rescan ONLY on startup or explicit `[X] Rescan`.
+45. **Use `LoadPackagedLibrary(L"...", 0)` for bundled DLLs (`dxil.dll`, `spirv_to_dxil.dll`, `vulkan_dzn.dll`):** Standard desktop `LoadLibraryEx` search paths fail inside Xbox AppContainer; `LoadPackagedLibrary` loads package-root DLLs reliably and passes UWP import audits.
+46. **In-App Canary Heap Guard (`rpcs3-xbox` `uwp_heap_guard.cpp`):** Since Xbox Dev Mode has no Page Heap or reliable debugger, test builds can wrap `operator new/delete` with a 48-byte magic header + 16-byte `0xA5` tail canary to catch heap corruption at the exact culprit's `delete` and write exe-relative stack offsets to `LocalState/heap_guard.log`.
+47. **Live D3D12 Object & UMA Memory Accountant (`rpcs3-xbox` `uwp_d3d12_watch.cpp`):** Because Xbox D3D12 allocations share the 5 GB UMA pool and appear only as anonymous private memory in `VirtualQuery`, instrumenting D3D12 resource/heap/PSO/descriptor/command-allocator creation gives instant leak & VRAM visibility inside the Debug Menu without PIX.
+48. **`GetModuleHandle` is forbidden in UWP — walk `PEB->Ldr->InMemoryOrderModuleList` (`rpcs3-xbox` `uwp_lazyresolve.c`):** For optional runtime lookups of already-loaded DLLs (with `kernelbase.dll` fallback), walking the PEB loader list avoids forbidden desktop imports.
+49. **Zero-PC On-Console GitHub Updater + Phone QR LAN Handoff (`Tiramisu`):** Apps can check GitHub Releases directly on Xbox, download the new `.msix` + `.cer` to `LocalState\update\`, and display a QR code to `http://<xbox-ip>:<port>/update` so phone-only users grab and sideload via Device Portal in seconds.
+50. **sRGB RTV View on `R8G8B8A8_UNORM` `CoreWindow` Backbuffers + `ResizeTarget(0, 0)` Guard (`Tiramisu`):** Flip-model `CoreWindow` swapchains require `UNORM` buffer format, so create a `DXGI_FORMAT_R8G8B8A8_UNORM_SRGB` RTV view when blitting linear-to-sRGB to prevent washed-out gamma; also ignore `ResizeTarget(0, 0)` so zero-sized calls never collapse the viewport.
+51. **Mesa 26.2.5 Dozen (`vulkan_dzn.dll`) Xbox GPU Patch Checklist (`nirally/Vitox`):** Porting Vulkan engines via Mesa Dozen onto `SraKmd_arden` requires explicit handling for four Xbox GPU quirks: 16-bit shader precision, aligned vertex inputs (repack unaligned vertex streams before D3D12 IA), depth-surface handling, and PSO compatibility.
+52. **Offline Stateful D3D12 COM Mock + Automated Log-Signature Triage (`xanstomper/Tiramisu`):** Running a lightweight stateful COM mock on Linux catches D3D12 recording/state bugs in seconds without console access, and matching known crash/stall signatures automatically speeds up phone-to-Xbox log triage.
+53. **Edge-Triggered Controller Debounce on Screen Transitions (`skitzellez/xemu-uwp` `ea117ae`):** Pressing `A` to open a dialog/browser will immediately confirm/close the newly opened screen on Frame 1 unless UI navigation uses strict rising-edge detection (`now && !prev`) and clears latched buttons on every screen transition.
+54. **Non-Overlapping HUD Zones (`nirally/Vitox`):** Pin save/trophy/status notifications to top-left while keeping FPS/RAM/CPU telemetry in top-right so notifications never cover performance stats.
+55. **Explicit HLE Import / NID Gating (`nirally/Vitox`):** Never silently ignore unimplemented guest console imports (PS3/PS4/Vita NIDs) — route through an explicit dispatch table that logs the exact missing symbol and fails cleanly instead of causing silent downstream memory corruption.
 
-## 16. Adapter enumeration on the console GPU (`SraKmd_arden` reports 128 MiB, not a desktop GPU)
+## P.T.Xbox-specific lesson 1 — Adapter enumeration on the console GPU (`SraKmd_arden` reports 128 MiB, not a desktop GPU)
 
 **Symptom (verified on Xbox Series S, build `2bcd9bc`):** `pt_boot.log` reaches `app.renderer.Init`, then
 `DeviceImpl::Init bridge_.Create failed: no hardware adapter has a DirectX 12 device at feature level 0xb000` after 6 ms.
@@ -77,7 +120,7 @@
 - Keep `D3D_FEATURE_LEVEL_11_0` as the minimum: it is the lowest level `D3D12CreateDevice` accepts and it refuses nothing the
   console can run (the device keeps the adapter's own highest level; query extras with `CheckFeatureSupport`).
 
-## 17. ImGui's D3D12 backend fails *lazily*, and its asserts are no-ops in Release
+## P.T.Xbox-specific lesson 2 — ImGui's D3D12 backend fails *lazily*, and its asserts are no-ops in Release
 
 **Symptom (verified on Xbox Series S, build `f921ef8`):** `pt_boot.log` ends at
 `boot: audio devices 0.079 s (driver wasapi)`, then `~100 ms` later the app dies with
@@ -119,7 +162,7 @@ asserts `bd != nullptr` and then dereferences `bd->WantUpdateMonitors` / `bd->Wa
 and `access=read|write|execute`, plus the `pt::uwp::LastStep()` breadcrumb. With the **separate**
 `P.T.Xbox-UWP-x64-symbols` artifact (PDBs, never inside the sideload ZIP) an RVA maps straight to a line.
 
-## 18. A silently-blank ImGui screen: the lazy backend is never given a frame
+## P.T.Xbox-specific lesson 3 — A silently-blank ImGui screen: the lazy backend is never given a frame
 
 **Symptom (verified on Xbox Series S, build `47760411341`):** zero crashes and a locked 60.0 FPS for
 150 s, but the TV stayed solid black. `pt_boot.log` showed `first bootstrap status frame ... enter`,
@@ -145,7 +188,7 @@ the frame-1 dump logs `DisplaySize`, `CmdLists`, `Vtx`, `Idx`, `device_objects_s
 - If a "keep it safe" early-return hides real work, log the reason once — otherwise the next hardware
   report is a black screen with a clean 60 FPS and no way to tell why.
 
-## 19. A bootstrap asset scan that waits silently for minutes
+## P.T.Xbox-specific lesson 4 — A bootstrap asset scan that waits silently for minutes
 
 **Symptom (same run):** `BootstrapGameAssets` produced no log lines for 150 s.
 
@@ -164,7 +207,7 @@ Gate B requires — was never searched. It is now probed per drive (before the p
 both pre-extracted `game` folders and `.pkg` packages; it is the most likely place a package is
 dropped instead of `LocalState`.
 
-## 20. `audio: opening playback` hangs the process (unbounded WinRT WASAPI wait)
+## P.T.Xbox-specific lesson 5 — `audio: opening playback` hangs the process (unbounded WinRT WASAPI wait)
 
 **Symptom (verified on Xbox Series S, build `81d4c48`):** after the entire game loaded and
 `run: game loop enter`, the log stopped dead at
@@ -218,7 +261,7 @@ appears as a multi-second gap instead of silence. With `surround == false` the p
 path degrade to silence rather than stopping the process, and never free the primitive a late
 callback will signal.
 
-## 21. Blank 13 px ImGui UI, missing controller input, and a scanner that never looked deep
+## P.T.Xbox-specific lesson 6 — Blank 13 px ImGui UI, missing controller input, and a scanner that never looked deep
 
 **Symptom (from the TV screenshot of `81d4c48`):** a tiny 13 px bitmap font with `?` where
 em-dashes should be, one huge empty dark box, no controller buttons, and a 15 s rescan loop that
@@ -246,10 +289,11 @@ never let the user choose a folder. Drives were only probed at their roots.
   (`A/B/X/Y`, `LB/RB`, D-pad, `View/Menu`, `LS/RS`) without stretching pill-shaped prompts. Keep
   exactly one unified bottom controller-hint bar rather than repeating hints inside cards.
 - **Actions:** show `(A) Open`, `(Y) Select folder`, `(B) Back`, and a refresh action in the browser;
-  preserve the bootstrap screen's `(A) Browse`, `(X) Rescan`, and `(B) Exit` behavior outside it.
-  Gamepad and keyboard navigation must both work.
+  preserve `(A) Browse`, `(X) Rescan`, and an explicit `Exit` menu item on Home. B returns from the
+  browser/settings/diagnostics pages and never exits directly from Home. Gamepad and keyboard
+  navigation must both work.
 
-## 22. Bounding the waits inside the management thread is not enough (XAudio2 replaces WASAPI)
+## P.T.Xbox-specific lesson 7 — Bounding the waits inside the management thread is not enough (XAudio2 replaces WASAPI)
 
 **Symptom (verified on Xbox Series S, build `5d249ba`):** the game loaded completely and entered
 `run: game loop enter`, then sat in `audio: opening playback` for **three full minutes** until the
@@ -299,7 +343,7 @@ Rule out the hang locally with a host simulation of the algorithm before spendin
 survives any later hang. Builds now write `audio init: begin`, `audio init: done -- ready=..`,
 `audio: xaudio2: ...` step lines, and `gameplay frame 1/2/3 presented` for the first three presents.
 
-## 23. `<xaudio2.h>` is APP-partition, but it drags in the desktop COM surface
+## P.T.Xbox-specific lesson 8 — `<xaudio2.h>` is APP-partition, but it drags in the desktop COM surface
 
 Adding the XAudio2 backend passed compilation and then failed the AppContainer audit:
 
@@ -337,7 +381,7 @@ outside any `PT_XBOX_UWP` guard, so `WINAPI_FAMILY=WINAPI_FAMILY_APP` cannot be 
 whole build without first auditing all of them. Until then the import audit remains the backstop
 that catches a desktop-only reference *after* a build rather than at compile time.
 
-## 24. `controllers 0.000 s (0 gamepads connected)` with no error anywhere
+## P.T.Xbox-specific lesson 9 — `controllers 0.000 s (0 gamepads connected)` with no error anywhere
 
 **Symptom (verified on Xbox Series S, build `d95cfab`):** audio and rendering were fully working,
 but the pad did nothing and every on-screen prompt showed PC keys. The log said only:
@@ -397,7 +441,7 @@ the gamepad and joystick counts, and `input: WGI gamepad connected (count=N)` go
 `pt_boot.log` the moment a pad opens. "0 gamepads" alone cannot distinguish "hint not set" from
 "pad genuinely absent" — which is what cost this hardware trip.
 
-## 25. Turning VSync off presents with `DXGI_ERROR_DEVICE_RESET` (`0x887A0007`)
+## P.T.Xbox-specific lesson 10 — Turning VSync off presents with `DXGI_ERROR_DEVICE_RESET` (`0x887A0007`)
 
 The Xbox crash in `pt.log.txt` was a three-line sequence that looks completely benign:
 
@@ -480,7 +524,7 @@ may only be derived from `TearingSupported()`, from a `flags_` member that `Crea
 the `tear` predicate built from it. A hardcoded `sc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` or
 `Present(0, DXGI_PRESENT_ALLOW_TEARING)` still fails the audit, which is the case that matters.
 
-## 26. A dashboard tile that is a stretched photo (and a splash that is a box)
+## P.T.Xbox-specific lesson 11 — A dashboard tile that is a stretched photo (and a splash that is a box)
 
 The dashboard renders each asset at the console's DPI scale, so a 1x-only asset set is blurry on a
 4K TV and a 16:9 photo squashed into a 1:1 tile is worse. Both were shipped here before this task.

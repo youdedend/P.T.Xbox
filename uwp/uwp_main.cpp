@@ -16,6 +16,8 @@
 #include <fileapifromapp.h>
 #include <gamingdeviceinformation.h>
 #include <windows.applicationmodel.core.h>
+#include <windows.ui.core.h>
+#include <winternl.h>
 #include <unknwn.h>
 #include <atomic>
 #include <cstdio>
@@ -31,29 +33,67 @@
 #pragma comment(lib, "runtimeobject.lib")
 
 extern "C" int pt_xbox_main(int argc, char** argv);
+extern "C" void pt_xbox_on_suspending() noexcept;
+extern "C" void pt_xbox_on_resuming() noexcept;
+extern "C" void pt_xbox_register_back_requested() noexcept;
 
 namespace pt::uwp {
 
 namespace {
 
 Windows::Foundation::EventRegistrationToken g_suspending_token{};
+Windows::Foundation::EventRegistrationToken g_resuming_token{};
+Windows::Foundation::EventRegistrationToken g_back_requested_token{};
+std::atomic_flag g_seh_crash_log_active = ATOMIC_FLAG_INIT;
 
 void RegisterSuspendingHandler() {
     try {
         g_suspending_token = Windows::ApplicationModel::Core::CoreApplication::Suspending +=
             ref new Windows::Foundation::EventHandler<Windows::ApplicationModel::SuspendingEventArgs^>(
                 [](Platform::Object^, Windows::ApplicationModel::SuspendingEventArgs^ args) {
-                    // UWP's lifecycle window is five seconds. Flush the independent boot
-                    // breadcrumb first, then complete our deferral promptly rather than
-                    // blocking the frame loop or doing removable-media work here.
+                    // UWP's lifecycle window is five seconds. Stop XAudio2 and trim the
+                    // graphics device before completing the deferral; no USB or other slow I/O.
                     if (args == nullptr || args->SuspendingOperation == nullptr) return;
                     auto deferral = args->SuspendingOperation->GetDeferral();
-                    BootLog("PLM Suspending: acquired deferral; synchronous flush bounded well below 5s");
+                    BootLog("PLM Suspending: acquired deferral; stopping XAudio2 and trimming DXGI");
+                    pt_xbox_on_suspending();
                     deferral->Complete();
                 });
         BootLog("PLM Suspending handler registered");
     } catch (Platform::Exception^) {
         BootLog("PLM Suspending handler registration failed");
+    }
+}
+
+void RegisterResumingHandler() {
+    try {
+        g_resuming_token = Windows::ApplicationModel::Core::CoreApplication::Resuming +=
+            ref new Windows::Foundation::EventHandler<Platform::Object^>(
+                [](Platform::Object^, Platform::Object^) {
+                    BootLog("PLM Resuming: restarting XAudio2 engine");
+                    pt_xbox_on_resuming();
+                });
+        BootLog("PLM Resuming handler registered");
+    } catch (Platform::Exception^) {
+        BootLog("PLM Resuming handler registration failed");
+    }
+}
+
+void RegisterBackRequestedHandler() {
+    try {
+        auto navigation = Windows::UI::Core::SystemNavigationManager::GetForCurrentView();
+        if (navigation == nullptr) {
+            BootLog("SystemNavigationManager unavailable; B cannot be mapped to app exit");
+            return;
+        }
+        g_back_requested_token = navigation->BackRequested +=
+            ref new Windows::Foundation::EventHandler<Windows::UI::Core::BackRequestedEventArgs^>(
+                [](Platform::Object^, Windows::UI::Core::BackRequestedEventArgs^ args) {
+                    if (args != nullptr) args->Handled = true;
+                });
+        BootLog("SystemNavigationManager BackRequested registered; system B is handled by the app");
+    } catch (Platform::Exception^) {
+        BootLog("SystemNavigationManager BackRequested registration failed");
     }
 }
 
@@ -137,6 +177,17 @@ void Step(const char* label) noexcept {
 const char* LastStep() noexcept {
     const char* label = g_last_step.load(std::memory_order_relaxed);
     return label ? label : "(none)";
+}
+
+bool BeginSehCrashLog(uintptr_t rsp) noexcept {
+    // One fault logger per process: if writing its breadcrumb faults, the outer SEH
+    // boundary must not recurse and overwrite the original crash context.
+    if (g_seh_crash_log_active.test_and_set(std::memory_order_acq_rel)) return false;
+    if (rsp == 0) return false;
+    const auto* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+    const uintptr_t stack_limit = reinterpret_cast<uintptr_t>(tib->StackLimit);
+    const uintptr_t stack_base = reinterpret_cast<uintptr_t>(tib->StackBase);
+    return stack_limit != 0 && stack_base > stack_limit && rsp >= stack_limit && rsp < stack_base;
 }
 
 void BootLogStep(const char* label) {
@@ -387,17 +438,30 @@ std::filesystem::path InstalledPackageFolder() {
 
 } // namespace pt::uwp
 
+extern "C" void pt_xbox_register_back_requested() noexcept {
+    try {
+        pt::uwp::RegisterBackRequestedHandler();
+    } catch (...) {
+        pt::uwp::BootLog("SystemNavigationManager BackRequested registration failed unexpectedly");
+    }
+}
+
 namespace {
 
 int SdlStartupSehFilter(EXCEPTION_POINTERS* info) {
-    char message[160];
+    char message[192];
 #if defined(_M_X64)
-    const unsigned long long rip = info && info->ContextRecord ? info->ContextRecord->Rip : 0;
+    const uintptr_t rip = info && info->ContextRecord ? static_cast<uintptr_t>(info->ContextRecord->Rip) : 0;
+    const uintptr_t rsp = info && info->ContextRecord ? static_cast<uintptr_t>(info->ContextRecord->Rsp) : 0;
 #else
-    const unsigned long long rip = info && info->ExceptionRecord ? reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress) : 0;
+    const uintptr_t rip = info && info->ExceptionRecord ? reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress) : 0;
+    const uintptr_t rsp = 0;
 #endif
+    if (!pt::uwp::BeginSehCrashLog(rsp)) return EXCEPTION_EXECUTE_HANDLER;
     const unsigned long code = info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 0;
-    _snprintf_s(message, sizeof(message), _TRUNCATE, "WinMain/SDL_RunApp SEH exception code=0x%08lx RIP=0x%llx", code, rip);
+    _snprintf_s(message, sizeof(message), _TRUNCATE,
+                "WinMain/SDL_RunApp SEH exception code=0x%08lx RIP=0x%llx RSP=0x%llx stack_bounds=valid",
+                code, static_cast<unsigned long long>(rip), static_cast<unsigned long long>(rsp));
     pt::uwp::BootLog(message);
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -417,6 +481,7 @@ extern "C" {
 int CALLBACK WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     pt::uwp::BootLog("WinMain enter");
     pt::uwp::RegisterSuspendingHandler();
+    pt::uwp::RegisterResumingHandler();
     try {
         pt::uwp::BootLog("SDL_RunApp enter");
         return RunSdlAppSeh();

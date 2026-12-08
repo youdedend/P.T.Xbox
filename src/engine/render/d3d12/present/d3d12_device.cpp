@@ -1,6 +1,7 @@
 #include "engine/render/d3d12/present/d3d12_device.h"
 
 #include "engine/render/d3d12/present/d3d12_adapter_select.h"
+#include "engine/render/d3d12/fence_status.h"
 
 #ifdef _WIN32
 
@@ -508,24 +509,27 @@ bool Device::CreateSharedFence(ComPtr<ID3D12Fence>& out, HANDLE& handle) {
 }
 
 bool Device::WaitFence(ID3D12Fence* fence, uint64_t value, uint32_t timeout_ms) {
-    if (!fence || fence->GetCompletedValue() >= value) {
-        return true;
-    }
+    if (!fence) return true;
+    uint64_t completed = fence->GetCompletedValue();
+    if (pt::d3d12::FenceValueReached(completed, value)) return true;
+    if (pt::d3d12::FenceDeviceRemoved(completed) || !event_) return false;
+
     const ULONGLONG started = GetTickCount64();
     for (;;) {
         const ULONGLONG spent = GetTickCount64() - started;
         if (spent >= timeout_ms) {
-            return fence->GetCompletedValue() >= value;
+            return pt::d3d12::FenceValueReached(fence->GetCompletedValue(), value);
         }
         ResetEvent(event_);
         if (FAILED(fence->SetEventOnCompletion(value, event_))) {
             return false;
         }
         const DWORD waited = WaitForSingleObject(event_, static_cast<DWORD>(timeout_ms - spent));
-        if (fence->GetCompletedValue() >= value) {
+        completed = fence->GetCompletedValue();
+        if (pt::d3d12::FenceValueReached(completed, value)) {
             return true;
         }
-        if (waited != WAIT_OBJECT_0) {
+        if (pt::d3d12::FenceDeviceRemoved(completed) || waited != WAIT_OBJECT_0) {
             return false;
         }
     }
