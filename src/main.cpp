@@ -11267,52 +11267,52 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     if (selected) ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
                         IM_COL32(219, 158, 97, 255), 5.0f * ui_scale, 0, 2.0f * ui_scale);
                 };
-                const auto concept = pt::ui::XboxConcept(ui_scale, content_w);
+                const auto concept_layout = pt::ui::XboxConcept(ui_scale, content_w);
                 ImFont* const concept_body = ImGui::GetFont();
                 ImFont* const concept_header = pt::ui::XboxHeaderFont() ? pt::ui::XboxHeaderFont() : concept_body;
                 if (page == XboxSetupPage::Home) {
-                    const float panel_w = concept.width;
-                    ImGui::SetCursorPos(ImVec2(concept.left, concept.logo_y));
+                    const float panel_w = concept_layout.width;
+                    ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.logo_y));
                     ImFontAtlasRect logo_rect;
                     float logo_width = 0.0f;
                     if (pt::ui::GetXboxAtlasRect(pt::ui::XboxAtlasImage::Logo, logo_rect) && logo_rect.h > 0)
-                        logo_width = concept.logo_height * static_cast<float>(logo_rect.w) / static_cast<float>(logo_rect.h);
-                    ImGui::SetCursorPosX(concept.left + std::max(0.0f, (panel_w - logo_width) * 0.5f));
-                    pt::ui::DrawXboxLogo(concept.logo_height);
-                    ImGui::SetCursorPos(ImVec2(concept.left, concept.subtitle_y));
+                        logo_width = concept_layout.logo_height * static_cast<float>(logo_rect.w) / static_cast<float>(logo_rect.h);
+                    ImGui::SetCursorPosX(concept_layout.left + std::max(0.0f, (panel_w - logo_width) * 0.5f));
+                    pt::ui::DrawXboxLogo(concept_layout.logo_height);
+                    ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.subtitle_y));
                     pt::ui::XboxConceptTracking("A HIDEO KOJIMA GAME", concept_header, 24.0f * ui_scale,
                                               5.0f * ui_scale, IM_COL32(239, 229, 213, 255));
-                    ImGui::SetCursorPos(ImVec2(concept.left, concept.play_y));
+                    ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.play_y));
                     ImGui::BeginDisabled(!assets_ready);
                     const bool play_clicked = pt::ui::XboxConceptCard("##Play", "PLAY P.T.", ">", nullptr,
-                        home_selection == 0, panel_w, concept.play_height, ui_scale, concept_header, 42.0f);
+                        home_selection == 0, panel_w, concept_layout.play_height, ui_scale, concept_header, 42.0f);
                     ImGui::EndDisabled();
                     if (play_clicked && assets_ready) { home_selection = 0; activate_home(); }
-                    ImGui::SetCursorPos(ImVec2(concept.left, concept.secondary_y));
+                    ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.secondary_y));
                     const float gap = 12.0f * ui_scale;
                     const float browse_w = (panel_w - gap) * 0.59f;
                     const ImVec2 browse_pos = ImGui::GetCursorScreenPos();
                     if (pt::ui::XboxConceptCard("##Browse", "Browse storage", nullptr, nullptr, home_selection == 1,
-                                                browse_w, concept.secondary_height, ui_scale, concept_body, 23.0f, true)) {
+                                                browse_w, concept_layout.secondary_height, ui_scale, concept_body, 23.0f, true)) {
                         home_selection = 1; activate_home();
                     }
                     ImDrawList* home_draw = ImGui::GetWindowDrawList();
-                    const float iy = browse_pos.y + concept.secondary_height * 0.5f;
+                    const float iy = browse_pos.y + concept_layout.secondary_height * 0.5f;
                     const float ix = browse_pos.x + 24.0f * ui_scale;
                     home_draw->AddRect(ImVec2(ix, iy - 8*ui_scale), ImVec2(ix + 26*ui_scale, iy + 9*ui_scale), IM_COL32(155,155,155,255), 2*ui_scale, 0, 2*ui_scale);
                     home_draw->AddLine(ImVec2(ix + 2*ui_scale, iy - 11*ui_scale), ImVec2(ix + 11*ui_scale, iy - 11*ui_scale), IM_COL32(155,155,155,255), 2*ui_scale);
                     ImGui::SameLine(0.0f, gap);
                     const ImVec2 rescan_pos = ImGui::GetCursorScreenPos();
                     if (pt::ui::XboxConceptCard("##Rescan", "Rescan", nullptr, nullptr, home_selection == 2,
-                                                panel_w - browse_w - gap, concept.secondary_height, ui_scale, concept_body, 23.0f, true)) {
+                                                panel_w - browse_w - gap, concept_layout.secondary_height, ui_scale, concept_body, 23.0f, true)) {
                         home_selection = 2; activate_home();
                     }
-                    home_draw->AddCircle(ImVec2(rescan_pos.x + 37*ui_scale, rescan_pos.y + concept.secondary_height*0.5f),
+                    home_draw->AddCircle(ImVec2(rescan_pos.x + 37*ui_scale, rescan_pos.y + concept_layout.secondary_height*0.5f),
                                          11*ui_scale, IM_COL32(155,155,155,255), 16, 2*ui_scale);
-                    ImGui::SetCursorPos(ImVec2(concept.left, concept.status_y));
+                    ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.status_y));
                     const ImVec2 status = ImGui::GetCursorScreenPos();
-                    home_draw->AddRectFilled(status, ImVec2(status.x + panel_w, status.y + concept.status_height), IM_COL32(24,24,24,220), 5*ui_scale);
-                    home_draw->AddRect(status, ImVec2(status.x + panel_w, status.y + concept.status_height), IM_COL32(86,82,78,150), 5*ui_scale);
+                    home_draw->AddRectFilled(status, ImVec2(status.x + panel_w, status.y + concept_layout.status_height), IM_COL32(24,24,24,220), 5*ui_scale);
+                    home_draw->AddRect(status, ImVec2(status.x + panel_w, status.y + concept_layout.status_height), IM_COL32(86,82,78,150), 5*ui_scale);
                     home_draw->AddCircleFilled(ImVec2(status.x + 38*ui_scale, status.y + 35*ui_scale), 15*ui_scale,
                                                assets_ready ? IM_COL32(99,180,106,255) : IM_COL32(175,143,91,255));
                     if (assets_ready) {
@@ -11323,9 +11323,9 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                                        IM_COL32(241,235,224,255), assets_ready ? "Game data ready" : !is_done ? "Searching connected storage..." : "No game data found yet");
                     const char* detail = !setup_status.empty() && (!assets_ready || (auto_start_armed && !auto_start_cancelled))
                         ? setup_status.c_str() : assets_ready ? "Ready to play" : "Browse storage or rescan";
-                    const ImVec4 clip(status.x + 70*ui_scale, status.y + 51*ui_scale, status.x + panel_w - 12*ui_scale, status.y + concept.status_height);
+                    const ImVec4 clip(status.x + 70*ui_scale, status.y + 51*ui_scale, status.x + panel_w - 12*ui_scale, status.y + concept_layout.status_height);
                     home_draw->AddText(concept_body, 19*ui_scale, ImVec2(clip.x, clip.y), IM_COL32(170,165,157,255), detail, nullptr, clip.z - clip.x, &clip);
-                    ImGui::Dummy(ImVec2(panel_w, concept.status_height));
+                    ImGui::Dummy(ImVec2(panel_w, concept_layout.status_height));
                 } else if (page == XboxSetupPage::Browser) {
                     const float list_w = content_w * 0.68f;
                     ImGui::BeginChild("##FolderList", ImVec2(list_w, -1.0f), true);
@@ -11449,14 +11449,14 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     }
                     ImGui::EndChild();
                 } else if (page == XboxSetupPage::Settings) {
-                    const float panel_w = concept.width;
-                    ImGui::SetCursorPos(ImVec2(concept.left, concept.options_logo_y));
-                    pt::ui::DrawXboxLogo(concept.options_logo_height);
-                    ImGui::SetCursorPos(ImVec2(concept.left, concept.options_title_y));
+                    const float panel_w = concept_layout.width;
+                    ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.options_logo_y));
+                    pt::ui::DrawXboxLogo(concept_layout.options_logo_height);
+                    ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.options_title_y));
                     pt::ui::XboxConceptTracking("OPTIONS", concept_header, 48.0f * ui_scale, 2.0f * ui_scale, IM_COL32(239, 231, 219, 255));
-                    ImGui::SetCursorPos(ImVec2(concept.left, concept.options_rows_y));
+                    ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.options_rows_y));
                     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, concept.option_gap));
+                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, concept_layout.option_gap));
                     ImGui::BeginChild("##SettingsRows", ImVec2(panel_w + 24.0f * ui_scale, -1.0f), false);
                     const std::array<const char*, 7> names = {"VSync", "FPS cap", "HDR output", "Controller vibration", "Telemetry HUD",
                         "Start game directly", "DSU controllers"};
@@ -11475,7 +11475,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         ImGui::PushID(i);
                         const bool clicked = pt::ui::XboxConceptCard("##Setting", names[static_cast<size_t>(i)], values[static_cast<size_t>(i)].c_str(),
                             selected ? descriptions[static_cast<size_t>(i)] : nullptr, selected, panel_w,
-                            selected ? concept.option_selected_height : concept.option_height, ui_scale, concept_body);
+                            selected ? concept_layout.option_selected_height : concept_layout.option_height, ui_scale, concept_body);
                         if (selected && previous_setting != settings_selection) ImGui::SetScrollHereY(0.5f);
                         ImGui::PopID();
                         ImGui::EndDisabled();
@@ -11516,10 +11516,10 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::TextWrapped("Left/right: change. X/Y: larger IP or port steps. Search uses UDP 26760 and may be blocked by Wi-Fi. DSU has no authentication.");
                     ImGui::EndChild(); ImGui::PopStyleColor();
                 } else if (!debug_details) {
-                    ImGui::SetCursorPos(ImVec2(concept.left, 20.0f * ui_scale));
+                    ImGui::SetCursorPos(ImVec2(concept_layout.left, 20.0f * ui_scale));
                     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f * ui_scale, 16.0f * ui_scale));
                     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.035f, 0.034f, 0.032f, 0.94f));
-                    ImGui::BeginChild("##DiagnosticSummary", ImVec2(concept.debug_width, 510.0f * ui_scale), true);
+                    ImGui::BeginChild("##DiagnosticSummary", ImVec2(concept_layout.debug_width, 510.0f * ui_scale), true);
                     ImGui::PushFont(concept_header, 27.0f);
                     ImGui::TextUnformatted("DIAGNOSTICS");
                     ImGui::PopFont();
