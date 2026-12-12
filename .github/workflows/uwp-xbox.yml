@@ -77,6 +77,7 @@ jobs:
           Invoke-Step "run-fence-status-test" { ./build-host-tests/Release/d3d12_fence_status_test.exe }
           Invoke-Step "run-xbox-ui-layout-test" { ./build-host-tests/Release/xbox_ui_layout_test.exe }
           Invoke-Step "run-xbox-imgui-layout-test" { ./build-host-tests/Release/xbox_imgui_layout_test.exe }
+          Invoke-Step "run-xbox-concept-test" { ./build-host-tests/Release/xbox_concept_test.exe }
           Invoke-Step "run-dsu-protocol-test" { ./build-host-tests/Release/dsu_protocol_test.exe }
           Invoke-Step "run-xbox-launch-policy-test" { ./build-host-tests/Release/xbox_launch_policy_test.exe }
           Invoke-Step "run-xbox-settings-roundtrip-test" { ./build-host-tests/Release/xbox_settings_roundtrip_test.exe "$env:RUNNER_TEMP/pt-settings-host-test" }

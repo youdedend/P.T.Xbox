@@ -20,16 +20,17 @@ class XboxLauncherAssetsTest(unittest.TestCase):
         self.assertIn('XboxAtlasImage::Hallway, "HallwayBackground.png"', theme)
         self.assertIn('copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Assets"', cmake)
 
-    def test_launcher_rows_use_padded_panels_and_supported_selectable_width(self):
+    def test_concept_rows_keep_controls_and_diagnostics(self):
         main = (ROOT / "src/main.cpp").read_text(encoding="utf-8")
-        helper = (ROOT / "src/engine/ui/xbox_imgui_layout.h").read_text(encoding="utf-8")
-        self.assertIn('BeginChild("##HomeActions", ImVec2(panel_w, -1.0f), ImGuiChildFlags_AlwaysUseWindowPadding)', main)
-        self.assertIn('BeginChild("##SettingsRows", ImVec2(panel_w, -1.0f), ImGuiChildFlags_AlwaysUseWindowPadding)', main)
-        self.assertIn('pt::ui::XboxSelectable(home_actions[i]', main)
-        self.assertIn('pt::ui::XboxSelectable(label.c_str(), settings_selection', main)
+        widgets = (ROOT / "src/engine/ui/xbox_concept_widgets.h").read_text(encoding="utf-8")
+        self.assertIn('XboxConceptCard("##Play"', main)
+        self.assertIn('XboxConceptCard("##Setting"', main)
+        self.assertIn('"Start game directly", "DSU controllers"', main)
+        self.assertIn('##DiagnosticSummary', main)
+        self.assertIn('debug_details = !debug_details', main)
+        self.assertIn('debug_scroll_delta', main)
+        self.assertIn('ImGui::InvisibleButton', widgets)
         self.assertIn('pt::ui::XboxSelectable(debug_rows[', main)
-        self.assertIn('ImGui::GetContentRegionAvail().x', helper)
-        self.assertNotIn('ImVec2(-1.0f', helper)
 
     def test_direct_start_and_dsu_stay_opt_in_and_recoverable(self):
         settings = (ROOT / "src/engine/platform/settings.h").read_text(encoding="utf-8")

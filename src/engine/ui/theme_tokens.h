@@ -291,13 +291,13 @@ inline void DrawXboxPromptHint(XboxAtlasImage image, const char* text, float hei
 }
 
 inline void PushXboxHeaderFont() {
-    if (ImFont* font = XboxHeaderFont()) ImGui::PushFont(font);
+    if (ImFont* font = XboxHeaderFont()) ImGui::PushFont(font, font->LegacySize);
 }
 inline void PopXboxHeaderFont() {
     if (XboxHeaderFont()) ImGui::PopFont();
 }
 inline void PushXboxMonoFont() {
-    if (ImFont* font = XboxMonoFont()) ImGui::PushFont(font);
+    if (ImFont* font = XboxMonoFont()) ImGui::PushFont(font, font->LegacySize);
 }
 inline void PopXboxMonoFont() {
     if (XboxMonoFont()) ImGui::PopFont();
