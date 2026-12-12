@@ -20,10 +20,10 @@ static bool frame(float h, int selected, bool request_scroll, bool& visible) {
     ImGui::SetCursorPos(ImVec2(layout.left, layout.options_rows_y));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, layout.option_gap));
     ImGui::BeginChild("rows", ImVec2(layout.width + 24*s, 480*s), false);
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         ImGui::PushID(i);
         int before = ImGui::GetWindowDrawList()->VtxBuffer.Size;
-        pt::ui::XboxConceptCard("row", i == 6 ? "DSU controllers" : "A setting", "On",
+        pt::ui::XboxConceptCard("row", i == 7 ? "DSU controllers" : "A setting", "On",
                                 i == selected ? "Selected description" : nullptr, i == selected,
                                 layout.width, i == selected ? layout.option_selected_height : layout.option_height,
                                 s, ImGui::GetFont());
@@ -51,8 +51,8 @@ int main() {
         bool visible = false;
         ok = frame(height, 0, true, visible) && ok;
         ok = frame(height, 0, false, visible) && visible && ok;
-        ok = frame(height, 6, true, visible) && ok;
-        ok = frame(height, 6, false, visible) && visible && ok;
+        ok = frame(height, 7, true, visible) && ok;
+        ok = frame(height, 7, false, visible) && visible && ok;
         ok = frame(height, 0, true, visible) && ok;
         ok = frame(height, 0, false, visible) && visible && ok;
     }

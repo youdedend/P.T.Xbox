@@ -1,12 +1,17 @@
 # Xbox performance and log troubleshooting
 
-The Xbox gameplay scene uses a fixed maximum 1280×720 render target, preserving
-aspect ratio and never enlarging a smaller input. The swapchain remains at the
-actual display resolution; the existing D3D12 fitted composite scales the scene
-to it. This trades image detail (including in-game overlays) for GPU headroom.
-The launcher continues at display resolution. The 60 FPS target is not a
-guarantee: CPU stalls, shader compilation, streaming, a 30 FPS cap, VSync,
-display refresh and Xbox Dev Mode resource limits can all affect it.
+Choose **Render resolution** in launcher **Options**, or open the in-game
+Xbox Debug Menu with **LS + RS**, select Render resolution and press **A** to
+cycle 720p, 900p, 1080p and Native. Changes apply during gameplay and are saved;
+the menu reports if saving fails. Existing settings default to 720p. The first
+three choices limit the gameplay scene to 1280×720, 1600×900 or 1920×1080,
+preserving aspect ratio and never enlarging a smaller display. Native uses the
+actual display render extent (potentially 4K). The system HDMI mode and
+swapchain remain unchanged; the existing D3D12 fitted composite scales the
+scene to the display. The launcher continues at display resolution. Higher
+settings may reduce FPS, use more memory and affect in-game overlay resolution.
+The 60 FPS target is not a guarantee: CPU stalls, shader compilation, streaming,
+a 30 FPS cap, VSync, display refresh and Xbox Dev Mode limits can all affect it.
 
 The gameplay HUD's milliseconds are **present intervals**, not GPU time. Every
 ten seconds `pt.log` records average CPU/GPU timings and a separate present

@@ -9,11 +9,15 @@ class XboxPerformanceLogging(unittest.TestCase):
     def text(self, path):
         return (ROOT / path).read_text(encoding="utf-8")
 
-    def test_fixed_gameplay_target_uses_existing_display_composite(self):
+    def test_selected_gameplay_target_uses_existing_display_composite(self):
         main = self.text("src/main.cpp")
         renderer = self.text("src/engine/render/renderer.cpp")
-        self.assertIn("PerformanceRenderSize(base_render_extent.width, base_render_extent.height)", main)
+        self.assertIn("SelectedRenderSize(base_render_extent.width, base_render_extent.height", main)
         self.assertIn("app.renderer.SetRenderExtent(base_render_extent)", main)
+        self.assertIn("case 6: cycle_xbox_resolution()", main)
+        self.assertIn("MoveXboxSelection(settings_selection, 8, direction)", main)
+        self.assertIn("if (index == 7) { dsu_selection = 0", main)
+        self.assertIn("could not be saved", main)
         self.assertIn("window_extent.width != extent.width", renderer)
         self.assertIn("Composite(list, final_set_, 1.0f, fitted", renderer)
         self.assertIn("DisplayPacesCap(app.settings.display.vsync", main)

@@ -24,7 +24,7 @@ bool Near(float a, float b) { return std::abs(a - b) <= 1e-5f * std::max(1.0f, s
 bool Same(const pt::AppSettings& a, const pt::AppSettings& b) {
     const auto& x = a.display;
     const auto& y = b.display;
-    return x.hdr==y.hdr && x.hdr_paper_white==y.hdr_paper_white && x.hdr_peak==y.hdr_peak && x.fps_limit==y.fps_limit && a.audio.surround==b.audio.surround && a.audio.controller_speaker==b.audio.controller_speaker && a.audio.output_device==b.audio.output_device && Near(a.audio.controller_speaker_volume,b.audio.controller_speaker_volume) && a.input.rumble_profile==b.input.rumble_profile && x.width == y.width && x.height == y.height && x.fullscreen == y.fullscreen && x.vsync == y.vsync &&
+    return x.hdr==y.hdr && x.hdr_paper_white==y.hdr_paper_white && x.hdr_peak==y.hdr_peak && x.fps_limit==y.fps_limit && x.xbox_render_resolution==y.xbox_render_resolution && a.audio.surround==b.audio.surround && a.audio.controller_speaker==b.audio.controller_speaker && a.audio.output_device==b.audio.output_device && Near(a.audio.controller_speaker_volume,b.audio.controller_speaker_volume) && a.input.rumble_profile==b.input.rumble_profile && x.width == y.width && x.height == y.height && x.fullscreen == y.fullscreen && x.vsync == y.vsync &&
            x.letterbox == y.letterbox &&
            Near(a.input.mouse_sensitivity, b.input.mouse_sensitivity) && Near(a.input.gamepad_sensitivity, b.input.gamepad_sensitivity) &&
            Near(a.input.gamepad_dead_zone, b.input.gamepad_dead_zone) &&
@@ -60,6 +60,13 @@ int main(int argc, char** argv) {
     const std::filesystem::path ini = dir / "roundtrip.ini";
 
     Check("defaults", Same(RoundTrip(ini, {}), {}));
+    for (int choice = 0; choice < 4; ++choice) {
+        pt::AppSettings saved{}; saved.display.xbox_render_resolution = choice;
+        Check("Xbox render resolution round trip " + std::to_string(choice), RoundTrip(ini, saved).display.xbox_render_resolution == choice);
+    }
+    Check("legacy Xbox resolution defaults to 720p", LoadText(dir / "legacy-resolution.ini", "[display]\nvsync=1\n").display.xbox_render_resolution == 0);
+    Check("invalid Xbox resolution falls back to 720p", LoadText(dir / "invalid-resolution.ini", "[display]\nxbox_render_resolution=99\n").display.xbox_render_resolution == 0);
+    Check("negative Xbox resolution falls back to 720p", LoadText(dir / "negative-resolution.ini", "[display]\nxbox_render_resolution=-1\n").display.xbox_render_resolution == 0);
     {
         pt::AppSettings saved{};
         saved.ui.xbox_direct_start = true;

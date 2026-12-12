@@ -25,7 +25,7 @@ class XboxLauncherAssetsTest(unittest.TestCase):
         widgets = (ROOT / "src/engine/ui/xbox_concept_widgets.h").read_text(encoding="utf-8")
         self.assertIn('XboxConceptCard("##Play"', main)
         self.assertIn('XboxConceptCard("##Setting"', main)
-        self.assertIn('"Start game directly", "DSU controllers"', main)
+        self.assertIn('"Start game directly", "Render resolution", "DSU controllers"', main)
         self.assertIn('##DiagnosticSummary', main)
         self.assertIn('debug_details = !debug_details', main)
         self.assertIn('debug_scroll_delta', main)

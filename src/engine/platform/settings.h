@@ -18,6 +18,7 @@ struct AppSettings {
         float refresh_rate = 0.0f;
         bool vsync = true;
         int fps_limit = 0;
+        int xbox_render_resolution = 0; // 0: 720p, 1: 900p, 2: 1080p, 3: display native
         bool hdr = false;
         int hdr_paper_white = 200;
         int hdr_peak = 0;

@@ -1,6 +1,7 @@
 #include "engine/core/ascii.h"
 #include "engine/platform/os.h"
 #include "engine/platform/settings.h"
+#include "engine/render/xbox_performance.h"
 
 #include <algorithm>
 #include <array>
@@ -194,6 +195,7 @@ bool LoadAppSettings(const std::filesystem::path& path, AppSettings& out) {
     Read(v, "display.refresh_rate", out.display.refresh_rate);
     Read(v, "display.vsync", out.display.vsync);
     Read(v, "display.fps_limit", out.display.fps_limit);
+    Read(v, "display.xbox_render_resolution", out.display.xbox_render_resolution);
     Read(v, "display.hdr", out.display.hdr);
     Read(v, "display.hdr_paper_white", out.display.hdr_paper_white);
     Read(v, "display.hdr_peak", out.display.hdr_peak);
@@ -448,6 +450,7 @@ bool LoadAppSettings(const std::filesystem::path& path, AppSettings& out) {
     out.display.refresh_rate = std::isfinite(out.display.refresh_rate) && out.display.refresh_rate > 0.0f
                                    ? std::clamp(out.display.refresh_rate, 20.0f, 1000.0f) : 0.0f;
     out.display.fps_limit = out.display.fps_limit <= 0 ? 0 : std::clamp(out.display.fps_limit, 20, 1000);
+    out.display.xbox_render_resolution = pt::xbox::NormalizeResolution(out.display.xbox_render_resolution);
     out.display.letterbox = std::clamp(out.display.letterbox, 0, 2);
     out.input.mouse_sensitivity = std::clamp(out.input.mouse_sensitivity, 0.05f, 20.0f);
     out.input.gamepad_sensitivity = std::isfinite(out.input.gamepad_sensitivity) ? std::clamp(out.input.gamepad_sensitivity, 0.25f, 4.0f) : 1.0f;
@@ -489,6 +492,8 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& s) {
          << "vsync = " << (s.display.vsync ? 1 : 0) << "\n"
          << "; frames per second at most, 0 for no limit (menus and the paused game stay at 60 or less either way)\n"
          << "fps_limit = " << s.display.fps_limit << "\n"
+         << "; Xbox render resolution: 0 720p, 1 900p, 2 1080p, 3 native (display output remains unchanged)\n"
+         << "xbox_render_resolution = " << pt::xbox::NormalizeResolution(s.display.xbox_render_resolution) << "\n"
          << "hdr = " << (s.display.hdr ? 1 : 0) << "\n"
          << "; HDR output levels in nits: paper white (80 to 500) is the picture's white and the menus, the peak (400 to 4000) is how bright\n"
          << "; the lamps, the flashlight and the glow around them go; a peak of 0 takes the display's own, 1000 where Windows does not tell it\n"
