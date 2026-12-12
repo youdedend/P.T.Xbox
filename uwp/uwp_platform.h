@@ -35,6 +35,9 @@ bool QueryAppMemoryUsage(uint64_t* used_bytes, uint64_t* limit_bytes) noexcept;
 // Returns CoreWindow::GetForCurrentThread() as an unowned IUnknown* (void*), or nullptr if unavailable.
 void* GetCurrentCoreWindowUnknown();
 
+// Request native Xbox layout scaling on the CoreWindow UI thread; false if unavailable.
+bool DisableXboxLayoutScaling() noexcept;
+
 // Pumps pending CoreWindow::Dispatcher events on the UI thread (ProcessAllIfPresent).
 void PumpCoreWindowEvents();
 

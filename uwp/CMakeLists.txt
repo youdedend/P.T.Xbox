@@ -19,6 +19,7 @@ add_executable(pt WIN32
   "${CMAKE_SOURCE_DIR}/src/main.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/uwp_fs.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/uwp_net_log.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/uwp_dsu.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/uwp_pkg_extract.cpp"
   $<TARGET_OBJECTS:pt_uwp_winrt>)
 
@@ -39,6 +40,7 @@ if(MSVC)
       "${CMAKE_SOURCE_DIR}/src/main.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/uwp_fs.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/uwp_net_log.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/uwp_dsu.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/uwp_pkg_extract.cpp"
       PROPERTIES COMPILE_OPTIONS "/ZW-")
     file(GLOB _pt_vs_assets "${CMAKE_CURRENT_SOURCE_DIR}/Assets/*.png")

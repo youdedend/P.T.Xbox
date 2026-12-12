@@ -88,6 +88,7 @@ Distilled from **50+ real failed `windows-latest` GitHub Actions UWP runs** acro
     - **Critical MSVC/clang-cl trap:** Pass **`/Z7`** (embedded debug info), NEVER `/Zi`, or `sccache` silently misses every single translation unit!
     - Keep Whole-Program LTO (`/GL` / `-flto` / ThinLTO) **OFF** on `arena/*` / dev test branches (enable LTO only on tagged final releases) — saves 3–8 minutes per link.
     - Gate non-Xbox desktop jobs (e.g., `win64-d3d12`) to `main`/tags or path filters so Xbox UWP iteration pushes don't waste runner time rebuilding desktop binaries.
+    - **Local/dev loops get the same discipline** (it is where most 10-minutes-twice waste lives): never clean after a failure, re-run incrementally, retry only the failed stage — `references/build-iteration-protocol.md`.
 24. **Where `vcruntime140_app.dll` / `msvcp140_app.dll` Actually Live on `windows-latest` (`DemonSoulsXbox` `47753885005` / `47754062330`):**
     - On newer `windows-latest` runners (VS 18 / 2025), `VC\Redist\MSVC` has **no** `*_app.dll` files and the SDK often lacks `Microsoft.VCLibs.x64.14.00.appx`.
     - Fall back to copying `vcruntime140_app.dll`, `vcruntime140_1_app.dll`, and `msvcp140_app.dll` directly from the installed Store VCLibs package: `C:\Program Files\WindowsApps\Microsoft.VCLibs.140.00_*_x64__8wekyb3d8bbwe\`.
@@ -111,6 +112,15 @@ Distilled from **50+ real failed `windows-latest` GitHub Actions UWP runs** acro
     - When a new agent starts on a fresh `arena/*` branch, ALWAYS check `git branch -r` / latest `arena/*` branch and merge it (`git fetch origin <prev-branch> && git merge origin/<prev-branch> --no-edit`) before writing code — otherwise the new agent silently branches from stale `main` and drops days of prior fixes.
 33. **Always Publish a Rolling GitHub Pre-Release (Not Just Actions Artifacts):**
     - Phone-only Xbox testers cannot easily download buried GitHub Actions artifacts. Give the UWP workflow `permissions: contents: write` and automatically publish the minimal `.zip` (signed `.msix`/`.appx` + required `Dependencies` + `.cer` only — no `.pdb`/logs) as a rolling **Pre-release** (`gh release create "Xbox-Pre-release-$(date -u +%Y%m%d)-${GITHUB_SHA::7}" <minimal.zip> --prerelease --target "$GITHUB_SHA"`) on every green build.
+34. **Cut UWP GitHub Actions CI Time by ~50% via Parallel Prechecks, Shallow Checkouts & Tool Caching (`GR2TOXBOX` `3d12245`, Run `48136235682` — 15 min → 6–7 min):**
+    - Run fast Linux `source-guard` / `host-regressions` jobs **in parallel** with `xbox-uwp-msix` (do NOT block the Windows runner waiting for Linux prechecks to finish first), while keeping the final `release` job gated on `needs: [source-guard, xbox-uwp-msix]`.
+    - Pass `fetch-depth: 1` to `actions/checkout@v4` so Windows runners don't clone full git history every run.
+    - Cache pinned `LLVM/clang-cl` and `Microsoft.Windows.CppWinRT` NuGet packages via `actions/cache@v4` so full-recomp builds don't re-download toolchains on every push.
+35. **Private Full-Recomp Builds on Public Repositories — Legal & Secret Hygiene (`DemonSoulsXbox` `uwp-port.yml`):**
+    - Never upload a `full` static-recompilation `.msix` (containing compiled copyrighted game code) to a **public** GitHub Pre-release!
+    - On public repos, gate `publish-rolling-prerelease` so public releases publish ONLY `hardware-dry-run` / clean emulator binaries, while `full` private-secret builds (`RECOMP_EBOOT_URL` / `RECOMP_ARCHIVE_URL`) stay strictly in authenticated workflow artifacts (or publish to a Pre-release ONLY when `repo.private === true`). Always suppress raw compiler diagnostics on `full` builds so guest strings never leak into public CI logs.
+36. **Post-Pack MSIX Size & Top-Files Contents Audit Gate in CI (`P.T.Xbox` `1.1.47.0`, `GR2TOXBOX` `6ca5242`):**
+    - Immediately after `makeappx pack`, inspect the archive (`unzip -l` / PowerShell `[IO.Compression.ZipFile]`), print the top 15 largest members, and fail CI if any `.pdb`, `.map`, `.lib`, or unexpected oversized asset (e.g., duplicate AI voice models or unused CJK fonts) snuck into the `.msix` or release `.zip`.
 
 
 

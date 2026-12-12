@@ -1,6 +1,7 @@
 #pragma once
 
 #include <imgui.h>
+#include "engine/ui/xbox_ui_layout.h"
 
 #ifdef PT_XBOX_UWP
 #include <algorithm>
@@ -30,7 +31,7 @@ namespace pt::ui {
 // for navigation, and a restrained red only for destructive/error states.
 struct ThemeTokens {
     static constexpr float safe_margin_x = 0.05f;
-    static constexpr float safe_margin_y = 0.045f;
+    static constexpr float safe_margin_y = 0.05f;
     static constexpr float minimum_body_px_at_1080p = 26.0f;
 
     static inline const ImVec4 background{0.055f, 0.050f, 0.047f, 0.98f};
@@ -48,7 +49,7 @@ struct ThemeTokens {
 // ImGui's fonts. The D3D12 backend owns the upload, so the browser/debug UI uses no second
 // texture heap and does not bypass the engine's existing descriptor allocation path.
 enum class XboxAtlasImage : size_t {
-    Forest,
+    Forest, Hallway, Logo,
     A, B, X, Y,
     LB, RB, Dpad,
     View, Menu, LS, RS,
@@ -180,6 +181,8 @@ inline void LoadXboxAtlasImages(ImFontAtlas* atlas, const std::filesystem::path&
     };
     static constexpr Definition definitions[] = {
         {XboxAtlasImage::Forest, "SetupBackground.png", false},
+        {XboxAtlasImage::Hallway, "HallwayBackground.png", false},
+        {XboxAtlasImage::Logo, "SplashScreen.png", true},
         {XboxAtlasImage::A, "icons/xbox_button_a.png", true},
         {XboxAtlasImage::B, "icons/xbox_button_b.png", true},
         {XboxAtlasImage::X, "icons/xbox_button_x.png", true},
@@ -239,7 +242,9 @@ inline bool GetXboxAtlasRect(XboxAtlasImage image, ImFontAtlasRect& rect) {
 inline ImFont* XboxHeaderFont() { return XboxHeaderFontStorage(); }
 inline ImFont* XboxMonoFont() { return XboxMonoFontStorage(); }
 
-inline void DrawXboxForestBackground(const ImVec4& scrim = ImVec4(0.035f, 0.030f, 0.025f, 0.66f)) {
+// The Xbox CoreWindow can have a non-16:9 work area: cover it by cropping, never
+// stretching the supplied hallway. The packaged forest stays as a failure fallback.
+inline void DrawXboxForestBackground(const ImVec4& scrim = ImVec4(0.035f, 0.030f, 0.025f, 0.18f)) {
     if (!ImGui::GetCurrentContext()) return;
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
     if (!atlas) return;
@@ -248,12 +253,27 @@ inline void DrawXboxForestBackground(const ImVec4& scrim = ImVec4(0.035f, 0.030f
     const ImVec2 lo = viewport->WorkPos;
     const ImVec2 hi(lo.x + viewport->WorkSize.x, lo.y + viewport->WorkSize.y);
     ImFontAtlasRect rect;
-    if (GetXboxAtlasRect(XboxAtlasImage::Forest, rect)) {
-        draw->AddImage(atlas->TexRef, lo, hi, rect.uv0, rect.uv1);
+    if (GetXboxAtlasRect(XboxAtlasImage::Hallway, rect) || GetXboxAtlasRect(XboxAtlasImage::Forest, rect)) {
+        const XboxCoverUv crop = XboxCover(static_cast<float>(rect.w), static_cast<float>(rect.h),
+                                               viewport->WorkSize.x, viewport->WorkSize.y);
+        const float du = rect.uv1.x - rect.uv0.x, dv = rect.uv1.y - rect.uv0.y;
+        const ImVec2 uv0(rect.uv0.x + du * crop.left, rect.uv0.y + dv * crop.top);
+        const ImVec2 uv1(rect.uv0.x + du * crop.right, rect.uv0.y + dv * crop.bottom);
+        draw->AddImage(atlas->TexRef, lo, hi, uv0, uv1);
     } else {
         draw->AddRectFilled(lo, hi, IM_COL32(14, 13, 12, 255));
     }
     draw->AddRectFilled(lo, hi, ImGui::GetColorU32(scrim));
+}
+
+inline void DrawXboxLogo(float height) {
+    ImFontAtlasRect rect;
+    if (GetXboxAtlasRect(XboxAtlasImage::Logo, rect)) {
+        const float width = height * static_cast<float>(rect.w) / static_cast<float>(std::max(static_cast<int>(rect.h), 1));
+        ImGui::Image(ImGui::GetIO().Fonts->TexRef, ImVec2(width, height), rect.uv0, rect.uv1);
+    } else {
+        ImGui::TextUnformatted("P.T.");
+    }
 }
 
 inline void DrawXboxPromptHint(XboxAtlasImage image, const char* text, float height = 32.0f) {

@@ -14,6 +14,7 @@
 #include "engine/platform/macos_data_path.h"
 #ifdef PT_XBOX_UWP
 #include "uwp_platform.h"
+#include "uwp_dsu.h"
 #endif
 
 #ifdef _WIN32
@@ -960,10 +961,10 @@ void DrawXboxTelemetryHud(App& app, XboxTelemetry& telemetry) {
     telemetry.RefreshRam(std::chrono::steady_clock::now());
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     if (!viewport) return;
-    const float scale = std::clamp(viewport->WorkSize.y / 1080.0f, 1.0f, 2.0f);
+    const float scale = std::clamp(viewport->WorkSize.y / 1080.0f, 0.5f, 2.0f);
     const float margin_x = viewport->WorkSize.x * pt::ui::ThemeTokens::safe_margin_x;
     const float margin_y = viewport->WorkSize.y * pt::ui::ThemeTokens::safe_margin_y;
-    const float width = 430.0f * scale;
+    const float width = 390.0f * scale;
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - margin_x - width,
                                    viewport->WorkPos.y + margin_y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(width, 0.0f), ImGuiCond_Always);
@@ -971,32 +972,16 @@ void DrawXboxTelemetryHud(App& app, XboxTelemetry& telemetry) {
     constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs |
                                        ImGuiWindowFlags_AlwaysAutoResize;
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f * scale, 12.0f * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale, 8.0f * scale));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f * scale);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.025f, 0.03f, 0.04f, 0.94f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.025f, 0.025f, 0.025f, 0.94f));
     ImGui::Begin("##XboxTelemetryHud", nullptr, flags);
     ImGui::SetWindowFontScale(scale);
-    const auto [render_w, render_h] = XboxRenderResolution(app);
-    const double used_mib = static_cast<double>(telemetry.ram_used_bytes) / (1024.0 * 1024.0);
-    const double limit_mib = static_cast<double>(telemetry.ram_limit_bytes) / (1024.0 * 1024.0);
-    ImGui::TextColored(pt::ui::ThemeTokens::accent, "LIVE TELEMETRY");
-    if (telemetry.frames.fps > 0.0) {
-        ImGui::Text("FPS %.1f   Frame time %.2f ms", telemetry.frames.fps, telemetry.frames.frame_ms);
-    } else {
-        ImGui::Text("FPS --   Frame time %.2f ms", telemetry.frames.frame_ms);
-    }
-    if (telemetry.ram_available) ImGui::Text("RAM %.0f / %.0f MiB", used_mib, limit_mib);
-    else ImGui::Text("RAM unavailable / %.0f MiB", limit_mib);
-    const pt::UpscaleStats& upscale = app.scene.UpscaleStatistics();
-    if (upscale.active && upscale.output.width > 0 && upscale.output.height > 0 &&
-        (upscale.output.width != upscale.render.width || upscale.output.height != upscale.render.height)) {
-        ImGui::Text("Render %u x %u -> %u x %u", render_w, render_h, upscale.output.width, upscale.output.height);
-    } else {
-        ImGui::Text("Render %u x %u", render_w, render_h);
-    }
-    ImGui::Text("VSync %s | FPS cap %s", app.settings.display.vsync ? "On (Present(1, 0))" : "Off (Present(0, 0))",
-                XboxFpsCapLabel(app.settings.display.fps_limit).c_str());
-    ImGui::Text("%s", app.xbox_tier.c_str());
+    if (telemetry.frames.fps > 0.0) ImGui::Text("%.0f FPS  |  %.1f ms", telemetry.frames.fps, telemetry.frames.frame_ms);
+    else ImGui::Text("-- FPS  |  %.1f ms", telemetry.frames.frame_ms);
+    ImGui::SameLine();
+    if (telemetry.ram_available) ImGui::Text(" |  %.1f GB", static_cast<double>(telemetry.ram_used_bytes) / 1000000000.0);
+    else ImGui::TextUnformatted(" |  RAM --");
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
@@ -7359,7 +7344,7 @@ int RunViewer(App& app, pt::Vfs& vfs) {
 
 int RunGame(App& app, pt::Vfs& vfs
 #ifdef PT_XBOX_UWP
-            , XboxTelemetry* xbox_telemetry = nullptr
+            , XboxTelemetry* xbox_telemetry = nullptr, pt::uwp::DsuClient* dsu_client = nullptr, pt::VirtualPads* dsu_pads = nullptr
 #endif
 ) {
     const Options& options = app.options;
@@ -8131,6 +8116,9 @@ int RunGame(App& app, pt::Vfs& vfs
             g_focus_trace.peephole = peephole;
             if (app.window) LogWindowInput(app.window, peephole ? "peephole entered" : "peephole left");
         }
+#ifdef PT_XBOX_UWP
+        if (dsu_client && dsu_pads) dsu_client->Pump(*dsu_pads);
+#endif
         bool visible = PumpEvents(app, &input, running, &voice_key_press, static_cast<uint32_t>(voice_key)) || vr != nullptr;
         if (audio_device_pending && !pt::devices::AudioStarting()) {
             audio_device_pending = false;
@@ -10464,6 +10452,10 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         return 1;
     }
     pt::uwp::BootLog("SDL_CreateWindow success");
+    if (hdmi.is_xbox) pt::uwp::DisableXboxLayoutScaling();
+    int pixel_width = 0, pixel_height = 0;
+    SDL_GetWindowSizeInPixels(app.window, &pixel_width, &pixel_height);
+    pt::LogInfo("uwp UI: HDMI {}x{}, SDL pixel surface {}x{}, safe margins 5%", init_w, init_h, pixel_width, pixel_height);
     pt::uwp::BootLog("GetCurrentCoreWindowUnknown enter");
     if (!pt::uwp::GetCurrentCoreWindowUnknown()) {
         pt::uwp::BootLog("GetCurrentCoreWindowUnknown returned null");
@@ -10664,6 +10656,11 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     bool quit_requested = false;
     bool play_requested = false;
     XboxTelemetry telemetry;
+    pt::uwp::DsuClient dsu_client;
+    pt::VirtualPads dsu_pads;
+    std::array<int, 4> dsu_address{192, 168, 1, 1};
+    int dsu_port = 26760;
+    int dsu_pad = 0;
     {
         std::mutex progress_mu;
         pt::uwp::BootstrapProgress progress{"Checking game files...", "", 0, 0};
@@ -10871,6 +10868,24 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
             }
             save_setting();
         };
+        const auto adjust_dsu = [&](int index, int direction) {
+            if (dsu_client.Enabled()) return;
+            if (index >= 5 && index <= 8) {
+                int& octet = dsu_address[static_cast<size_t>(index - 5)];
+                octet = (octet + direction + 256) % 256;
+            } else if (index == 9) {
+                dsu_port = std::clamp(dsu_port + direction, 1, 65535);
+            } else if (index == 10) {
+                dsu_pad = (dsu_pad + direction + 4) % 4;
+            }
+        };
+        const auto activate_setting = [&](int index) {
+            if (index < 5) toggle_setting(index);
+            else if (index == 11) {
+                if (dsu_client.Enabled()) dsu_client.Disconnect(dsu_pads);
+                else dsu_client.Connect(dsu_address, dsu_port, dsu_pad);
+            } else adjust_dsu(index, 1);
+        };
 
         const auto flush_export_logs = [&]() {
             pt::LogInfo("uwp: flush and export requested");
@@ -10905,6 +10920,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 last_periodic_log_flush = loop_now;
             }
             pt::uwp::PumpCoreWindowEvents();
+            dsu_client.Pump(dsu_pads);
             SDL_Event ev{};
             while (SDL_PollEvent(&ev)) {
                 ImGui_ImplSDL3_ProcessEvent(&ev);
@@ -10935,15 +10951,18 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     } else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
                         const int direction = button == SDL_GAMEPAD_BUTTON_DPAD_UP ? -1 : 1;
                         if (page == XboxSetupPage::Home) MoveXboxSelection(home_selection, 6, direction);
-                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 5, direction);
+                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 12, direction);
                         else if (page == XboxSetupPage::Diagnostics) MoveXboxSelection(debug_selection, 2, direction);
+                    } else if (page == XboxSetupPage::Settings &&
+                               (button == SDL_GAMEPAD_BUTTON_DPAD_LEFT || button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) {
+                        adjust_dsu(settings_selection, button == SDL_GAMEPAD_BUTTON_DPAD_LEFT ? -1 : 1);
                     } else if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
                         change_page(-1);
                     } else if (button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
                         change_page(1);
                     } else if (button == SDL_GAMEPAD_BUTTON_SOUTH) {
                         if (page == XboxSetupPage::Home) activate_home();
-                        else if (page == XboxSetupPage::Settings) toggle_setting(settings_selection);
+                        else if (page == XboxSetupPage::Settings) activate_setting(settings_selection);
                         else if (page == XboxSetupPage::Diagnostics) activate_debug();
                     } else if (button == SDL_GAMEPAD_BUTTON_WEST) {
                         if (page == XboxSetupPage::Home) manual_rescan = true;
@@ -10976,13 +10995,15 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     } else if (key == SDLK_UP || key == SDLK_DOWN) {
                         const int direction = key == SDLK_UP ? -1 : 1;
                         if (page == XboxSetupPage::Home) MoveXboxSelection(home_selection, 6, direction);
-                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 5, direction);
+                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 12, direction);
                         else if (page == XboxSetupPage::Diagnostics) MoveXboxSelection(debug_selection, 2, direction);
+                    } else if (page == XboxSetupPage::Settings && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+                        adjust_dsu(settings_selection, key == SDLK_LEFT ? -1 : 1);
                     } else if (key == SDLK_TAB) {
                         change_page((ev.key.mod & SDL_KMOD_SHIFT) != 0 ? -1 : 1);
                     } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) {
                         if (page == XboxSetupPage::Home) activate_home();
-                        else if (page == XboxSetupPage::Settings) toggle_setting(settings_selection);
+                        else if (page == XboxSetupPage::Settings) activate_setting(settings_selection);
                         else if (page == XboxSetupPage::Diagnostics) activate_debug();
                     } else if (key == SDLK_R) {
                         if (page == XboxSetupPage::Home) manual_rescan = true;
@@ -11072,7 +11093,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
 
                 pt::ui::DrawXboxForestBackground();
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
-                const float ui_scale = std::clamp(vp->WorkSize.y / 1080.0f, 1.0f, 2.5f);
+                const float ui_scale = std::clamp(vp->WorkSize.y / 1080.0f, 0.5f, 2.5f);
                 const float margin_x = vp->WorkSize.x * pt::ui::ThemeTokens::safe_margin_x;
                 const float margin_y = vp->WorkSize.y * pt::ui::ThemeTokens::safe_margin_y;
                 const float content_w = vp->WorkSize.x - 2.0f * margin_x;
@@ -11102,109 +11123,70 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
 
                 ImGui::SetCursorPos(ImVec2(margin_x, margin_y));
                 pt::ui::PushXboxHeaderFont();
-                ImGui::TextUnformatted("P.T.");
-                pt::ui::PopXboxHeaderFont();
-                ImGui::SameLine(0.0f, 22.0f * ui_scale);
-                ImGui::TextColored(pt::ui::ThemeTokens::muted_text, "%s  /  LAUNCHER", app.xbox_tier.c_str());
-                ImGui::SameLine(0.0f, 36.0f * ui_scale);
                 if (page == XboxSetupPage::Browser) {
                     ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "STORAGE BROWSER");
                 } else {
                     const std::array<std::pair<const char*, XboxSetupPage>, 3> pages = {{{"HOME", XboxSetupPage::Home},
-                                                                                          {"SETTINGS", XboxSetupPage::Settings},
+                                                                                          {"OPTIONS", XboxSetupPage::Settings},
                                                                                           {"DEBUG", XboxSetupPage::Diagnostics}}};
                     for (const auto& tab : pages) {
-                        if (tab.second == page) ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent_hover);
-                        else ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::muted_text);
+                        ImGui::PushStyleColor(ImGuiCol_Text, tab.second == page ? pt::ui::ThemeTokens::text : pt::ui::ThemeTokens::muted_text);
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
                         if (ImGui::SmallButton(tab.first)) set_page(tab.second);
-                        ImGui::PopStyleColor();
-                        ImGui::SameLine(0.0f, 10.0f * ui_scale);
+                        if (tab.second == page) {
+                            ImDrawList* dl = ImGui::GetWindowDrawList();
+                            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                            dl->AddLine(ImVec2(a.x, b.y), ImVec2(b.x, b.y), IM_COL32(219, 158, 97, 255), 2.0f * ui_scale);
+                        }
+                        ImGui::PopStyleColor(2);
+                        ImGui::SameLine(0.0f, 28.0f * ui_scale);
                     }
                 }
+                pt::ui::PopXboxHeaderFont();
 
                 ImGui::SetCursorPos(ImVec2(margin_x, body_y));
                 ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0f);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28.0f * ui_scale, 24.0f * ui_scale));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, pt::ui::ThemeTokens::surface);
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, page == XboxSetupPage::Browser ? pt::ui::ThemeTokens::surface : ImVec4(0, 0, 0, 0));
                 ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.38f, 0.31f, 0.22f, 0.78f));
-                ImGui::BeginChild("##BootstrapContent", ImVec2(content_w, body_h), true);
+                ImGui::BeginChild("##BootstrapContent", ImVec2(content_w, body_h), page == XboxSetupPage::Browser);
 
+                const auto outline_selected = [&](bool selected) {
+                    if (selected) ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                        IM_COL32(219, 158, 97, 255), 5.0f * ui_scale, 0, 2.0f * ui_scale);
+                };
                 if (page == XboxSetupPage::Home) {
-                    const float left_w = content_w * 0.62f;
-                    ImGui::BeginChild("##HomeActions", ImVec2(left_w, -1.0f), true);
-                    ImGui::PushStyleColor(ImGuiCol_Text, pt::ui::ThemeTokens::accent);
-                    ImGui::TextUnformatted("THE HALLWAY IS WAITING");
-                    ImGui::PopStyleColor();
+                    const float panel_w = std::min(content_w * 0.42f, 580.0f * ui_scale);
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.025f, 0.023f, 0.021f, 0.48f));
+                    ImGui::BeginChild("##HomeActions", ImVec2(panel_w, -1.0f), false);
+                    pt::ui::DrawXboxLogo(125.0f * ui_scale);
                     pt::ui::PushXboxHeaderFont();
-                    ImGui::TextUnformatted(assets_ready ? "Ready when you are." : "Find your game data.");
+                    ImGui::TextUnformatted("A HIDEO KOJIMA GAME");
                     pt::ui::PopXboxHeaderFont();
                     ImGui::Spacing();
-                    ImGui::TextWrapped("P.T. always opens here first. Browse LocalState or removable storage; game files stay on this console or USB drive.");
-                    ImGui::Spacing();
-                    ImGui::TextDisabled("A game-data folder contains pt.dat, or chunk1.psarc and texture.qar.");
-                    ImGui::Spacing();
-                    ImGui::Separator();
-                    ImGui::Spacing();
-                    static constexpr const char* home_actions[] = {"Play P.T.", "Browse storage for game data", "Rescan storage", "Settings",
-                                                                   "Debug", "Exit P.T."};
-                    const float action_w = std::max(0.0f, ImGui::GetContentRegionAvail().x);
+                    static constexpr const char* home_actions[] = {"PLAY P.T.", "Browse storage", "Rescan", "Options", "Debug", "Exit P.T."};
                     for (int i = 0; i < static_cast<int>(std::size(home_actions)); ++i) {
                         ImGui::BeginDisabled(i == 0 && !assets_ready);
-                        const bool clicked = ImGui::Selectable(home_actions[i], home_selection == i, 0, ImVec2(action_w, 58.0f * ui_scale));
+                        const bool clicked = ImGui::Selectable(home_actions[i], home_selection == i, 0,
+                                                               ImVec2(-1.0f, (i == 0 ? 66.0f : 46.0f) * ui_scale));
+                        outline_selected(home_selection == i);
                         ImGui::EndDisabled();
-                        if (clicked) {
-                            home_selection = i;
-                            activate_home();
-                        }
+                        if (clicked) { home_selection = i; activate_home(); }
                     }
-                    ImGui::EndChild();
-                    ImGui::SameLine(0.0f, 18.0f * ui_scale);
-                    ImGui::BeginChild("##HomeStatus", ImVec2(-1.0f, -1.0f), true);
-                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "SETUP STATUS");
                     ImGui::Spacing();
                     if (assets_ready) {
-                        ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "P.T. game data ready");
-                        ImGui::Spacing();
-                        pt::ui::PushXboxMonoFont();
+                        ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "Game data ready");
                         ImGui::TextWrapped("%s", pt::os::PathToUtf8(game_dir).c_str());
-                        pt::ui::PopXboxMonoFont();
-                        ImGui::TextDisabled("Select Play P.T. when you are ready. The game will not start automatically.");
                     } else if (!is_done) {
                         ImGui::TextUnformatted("Searching connected storage...");
-                        ImGui::Spacing();
-                        ImGui::TextColored(pt::ui::ThemeTokens::text, "%s", p_snap.stage.c_str());
-                        if (!p_snap.detail.empty()) {
-                            ImGui::Spacing();
-                            pt::ui::PushXboxMonoFont();
-                            ImGui::TextWrapped("%s", p_snap.detail.c_str());
-                            pt::ui::PopXboxMonoFont();
-                        }
-                        ImGui::Spacing();
-                        const float fraction = p_snap.total ? static_cast<float>(static_cast<double>(p_snap.done) / p_snap.total) : 0.0f;
-                        ImGui::ProgressBar(fraction, ImVec2(-1.0f, 22.0f * ui_scale));
+                        ImGui::TextWrapped("%s", p_snap.stage.c_str());
                     } else {
                         ImGui::TextColored(pt::ui::ThemeTokens::danger, "No game data found yet.");
-                        ImGui::Spacing();
-                        ImGui::TextWrapped("Search checked LocalState, removable drives and Device Portal DevelopmentFiles. Browse to any folder; its name does not matter.");
+                        ImGui::TextWrapped("Browse storage or rescan to find your game data.");
                     }
-                    if (!chosen_dir.empty()) {
-                        ImGui::Spacing();
-                        ImGui::Separator();
-                        ImGui::Spacing();
-                        ImGui::TextDisabled("Saved folder");
-                        pt::ui::PushXboxMonoFont();
-                        ImGui::TextWrapped("%s", pt::os::PathToUtf8(chosen_dir).c_str());
-                        pt::ui::PopXboxMonoFont();
-                    }
-                    if (!setup_status.empty()) {
-                        ImGui::Spacing();
-                        ImGui::TextWrapped("%s", setup_status.c_str());
-                    }
-                    ImGui::Spacing();
-                    ImGui::Separator();
-                    ImGui::Spacing();
-                    ImGui::TextDisabled("Files are read from their selected location. Nothing is uploaded or removed by this screen.");
+                    if (!setup_status.empty()) ImGui::TextWrapped("%s", setup_status.c_str());
                     ImGui::EndChild();
+                    ImGui::PopStyleColor();
                 } else if (page == XboxSetupPage::Browser) {
                     const float list_w = content_w * 0.68f;
                     ImGui::BeginChild("##FolderList", ImVec2(list_w, -1.0f), true);
@@ -11328,83 +11310,61 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     }
                     ImGui::EndChild();
                 } else if (page == XboxSetupPage::Settings) {
-                    const float left_w = content_w * 0.62f;
-                    ImGui::BeginChild("##SettingsRows", ImVec2(left_w, -1.0f), true);
-                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "DISPLAY AND CONTROLLER");
+                    const float panel_w = std::min(content_w * 0.42f, 580.0f * ui_scale);
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.025f, 0.023f, 0.021f, 0.72f));
+                    ImGui::BeginChild("##SettingsRows", ImVec2(panel_w, -1.0f), false);
+                    pt::ui::DrawXboxLogo(65.0f * ui_scale);
+                    pt::ui::PushXboxHeaderFont();
+                    ImGui::TextUnformatted("OPTIONS");
+                    pt::ui::PopXboxHeaderFont();
                     ImGui::Spacing();
-                    const std::array<const char*, 5> names = {"VSync", "FPS cap", "HDR output", "Controller vibration", "Telemetry HUD"};
-                    const std::array<std::string, 5> values = {
-                        app.settings.display.vsync ? "On" : "Off",
-                        XboxFpsCapLabel(app.settings.display.fps_limit),
-                        safe_mode ? "Locked during Safe Mode" : !hdmi.hdr_active ? "Not detected" : app.settings.display.hdr ? "On" : "Off",
-                        app.settings.input.rumble ? "On" : "Off",
-                        app.settings.ui.telemetry_hud ? "On" : "Off"};
+                    const std::array<const char*, 12> names = {"VSync", "FPS cap", "HDR output", "Controller vibration", "Telemetry HUD",
+                        "DSU IP part 1", "DSU IP part 2", "DSU IP part 3", "DSU IP part 4", "DSU port", "DSU controller", "DSU connection"};
+                    const std::array<std::string, 12> values = {
+                        app.settings.display.vsync ? "On" : "Off", XboxFpsCapLabel(app.settings.display.fps_limit),
+                        safe_mode ? "Safe Mode" : !hdmi.hdr_active ? "Unavailable" : app.settings.display.hdr ? "On" : "Off",
+                        app.settings.input.rumble ? "On" : "Off", app.settings.ui.telemetry_hud ? "On" : "Off",
+                        std::to_string(dsu_address[0]), std::to_string(dsu_address[1]), std::to_string(dsu_address[2]), std::to_string(dsu_address[3]),
+                        std::to_string(dsu_port), std::to_string(dsu_pad), dsu_client.Enabled() ? "Disconnect" : "Connect"};
                     for (int i = 0; i < static_cast<int>(names.size()); ++i) {
                         const bool enabled = i != 2 || (!safe_mode && hdmi.hdr_active);
                         ImGui::BeginDisabled(!enabled);
-                        const bool clicked = ImGui::Selectable(names[static_cast<size_t>(i)], settings_selection == i, 0,
-                                                               ImVec2(ImGui::GetContentRegionAvail().x * 0.68f, 60.0f * ui_scale));
+                        ImGui::PushID(i);
+                        const std::string label = std::format("{}    {}", names[static_cast<size_t>(i)], values[static_cast<size_t>(i)]);
+                        const bool clicked = ImGui::Selectable(label.c_str(), settings_selection == i, 0,
+                                                               ImVec2(-1.0f, 60.0f * ui_scale));
+                        outline_selected(settings_selection == i);
+                        ImGui::PopID();
                         ImGui::EndDisabled();
-                        if (clicked) {
-                            settings_selection = i;
-                            toggle_setting(i);
-                        }
-                        ImGui::SameLine(0.0f, 16.0f * ui_scale);
-                        ImGui::TextColored(enabled ? pt::ui::ThemeTokens::accent_hover : pt::ui::ThemeTokens::muted_text,
-                                           "%s", values[static_cast<size_t>(i)].c_str());
+                        if (clicked) { settings_selection = i; activate_setting(i); }
+                        if (settings_selection == i && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);
                     }
-                    ImGui::Spacing();
-                    ImGui::Separator();
-                    ImGui::Spacing();
-                    ImGui::TextWrapped("Changes apply immediately and are saved to this console. The FPS cap cycles Unlocked, 30, then 60. Telemetry can also be toggled from Debug.");
-                    if (!setup_status.empty()) {
-                        ImGui::Spacing();
-                        ImGui::TextWrapped("%s", setup_status.c_str());
-                    }
+                    ImGui::TextWrapped("DSU: %s. Left/right changes address, port and controller. Trusted LAN only.", dsu_client.Status());
+                    if (safe_mode) ImGui::TextColored(pt::ui::ThemeTokens::danger, "Safe Mode is active for this run.");
+                    if (!setup_status.empty()) ImGui::TextWrapped("%s", setup_status.c_str());
                     ImGui::EndChild();
-                    ImGui::SameLine(0.0f, 18.0f * ui_scale);
-                    ImGui::BeginChild("##SettingsNotes", ImVec2(-1.0f, -1.0f), true);
-                    ImGui::TextColored(pt::ui::ThemeTokens::accent, "RECOVERY STATUS");
-                    ImGui::Spacing();
-                    if (safe_mode) {
-                        ImGui::TextColored(pt::ui::ThemeTokens::danger, "Safe Mode is active for this run.");
-                        ImGui::TextWrapped("Mods, HDR and optional upscaling are disabled temporarily. Saved preferences have not been changed.");
-                        ImGui::Spacing();
-                        ImGui::TextDisabled("A healthy session automatically clears the recovery marker.");
-                    } else {
-                        ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "Normal startup");
-                        ImGui::TextWrapped("If a previous start failed, recovery options are applied for that run and automatically unlatch after a healthy session.");
-                    }
-                    ImGui::Spacing();
-                    ImGui::Separator();
-                    ImGui::Spacing();
-                    ImGui::TextDisabled("VSync changes only the present interval; the swapchain stays in place.");
-                    ImGui::EndChild();
+                    ImGui::PopStyleColor();
                 } else {
-                    ImGui::BeginChild("##DiagnosticsInfo", ImVec2(-1.0f, -1.0f), true);
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.025f, 0.023f, 0.021f, 0.86f));
+                    ImGui::BeginChild("##DiagnosticsInfo", ImVec2(std::min(content_w * 0.50f, 720.0f * ui_scale), -1.0f), true);
                     ImGui::TextColored(pt::ui::ThemeTokens::accent, "DEBUG AND LIVE DIAGNOSTICS");
                     ImGui::Spacing();
                     const bool hud_clicked = ImGui::Selectable("Telemetry HUD", debug_selection == 0, 0,
                                                                  ImVec2(ImGui::GetContentRegionAvail().x * 0.62f, 54.0f * ui_scale));
+                    outline_selected(debug_selection == 0);
                     if (hud_clicked) {
                         debug_selection = 0;
                         toggle_setting(4);
                     }
                     ImGui::SameLine(0.0f, 16.0f * ui_scale);
                     ImGui::TextColored(pt::ui::ThemeTokens::accent_hover, "%s", app.settings.ui.telemetry_hud ? "On" : "Off");
-                    if (ImGui::Selectable("Flush & Export Logs Now", debug_selection == 1, 0,
-                                          ImVec2(ImGui::GetContentRegionAvail().x * 0.85f, 54.0f * ui_scale))) {
-                        debug_selection = 1;
-                        activate_debug();
-                    }
+                    const bool export_clicked = ImGui::Selectable("Flush & Export Logs Now", debug_selection == 1, 0,
+                                          ImVec2(ImGui::GetContentRegionAvail().x * 0.85f, 54.0f * ui_scale));
+                    outline_selected(debug_selection == 1);
+                    if (export_clicked) { debug_selection = 1; activate_debug(); }
                     if (!setup_status.empty()) ImGui::TextWrapped("%s", setup_status.c_str());
                     ImGui::Text("FPS cap: %s  |  VSync: %s  |  tier: %s", XboxFpsCapLabel(app.settings.display.fps_limit).c_str(),
                                 app.settings.display.vsync ? "On" : "Off", app.xbox_tier.c_str());
-                    if (telemetry.frames.fps > 0.0) {
-                        ImGui::Text("Launcher frame average: %.1f FPS / %.2f ms", telemetry.frames.fps, telemetry.frames.frame_ms);
-                    } else {
-                        ImGui::Text("Launcher frame time: %.2f ms", telemetry.frames.frame_ms);
-                    }
                     const auto [render_width, render_height] = XboxRenderResolution(app);
                     ImGui::Text("Render resolution: %u x %u", render_width, render_height);
                     telemetry.RefreshRam(std::chrono::steady_clock::now());
@@ -11468,6 +11428,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         pt::ui::PopXboxMonoFont();
                     }
                     ImGui::EndChild();
+                    ImGui::PopStyleColor();
                 }
 
                 ImGui::EndChild();
@@ -11476,7 +11437,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
 
                 ImGui::SetCursorPos(ImVec2(margin_x, footer_y));
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22.0f * ui_scale, 12.0f * ui_scale));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.048f, 0.040f, 0.92f));
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.025f, 0.023f, 0.021f, 0.55f));
                 ImGui::BeginChild("##ControllerHintBar", ImVec2(content_w, footer_h), true);
                 const auto hint = [&](pt::ui::XboxAtlasImage icon, const char* label, bool last = false) {
                     pt::ui::DrawXboxPromptHint(icon, label, 30.0f * ui_scale);
@@ -11577,7 +11538,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 app.models = std::make_unique<pt::ModelCache>(vfs, app.scene, app.textures);
                 pt::uwp::BootLogStep("run: game loop");
                 pt::LogSetBootPhase(false);
-                result = RunGame(app, vfs, &telemetry);
+                result = RunGame(app, vfs, &telemetry, &dsu_client, &dsu_pads);
                 app.renderer.Gpu().WaitIdle();
                 app.models->Clear();
                 app.models.reset();
@@ -11590,6 +11551,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
         }
     }
 
+    dsu_client.Disconnect(dsu_pads);
     pt::uwp::BootLogStep("shutdown: renderer and devices");
     renderer_lifecycle.Reset();
     app.renderer.Shutdown();

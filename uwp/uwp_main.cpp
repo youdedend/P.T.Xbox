@@ -17,6 +17,7 @@
 #include <gamingdeviceinformation.h>
 #include <windows.applicationmodel.core.h>
 #include <windows.ui.core.h>
+#include <windows.ui.viewmanagement.h>
 #include <windows.system.h>
 #include <winternl.h>
 #include <unknwn.h>
@@ -439,6 +440,20 @@ std::filesystem::path LoadPreferredGameDir() {
         }
     }
     return {};
+}
+
+bool DisableXboxLayoutScaling() noexcept {
+    try {
+        const bool disabled = Windows::UI::ViewManagement::ApplicationViewScaling::TrySetDisableLayoutScaling(true);
+        BootLog(disabled ? "UI: Xbox layout scaling disabled" : "UI: Xbox layout scaling request returned false");
+        return disabled;
+    } catch (Platform::Exception^) {
+        BootLog("UI: Xbox layout scaling request threw a WinRT exception");
+        return false;
+    } catch (...) {
+        BootLog("UI: Xbox layout scaling request failed unexpectedly");
+        return false;
+    }
 }
 
 void PumpCoreWindowEvents() {
