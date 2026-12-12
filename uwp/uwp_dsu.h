@@ -2,6 +2,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace pt { class VirtualPads; }
 namespace pt::uwp {
@@ -17,6 +18,10 @@ public:
     void Pump(pt::VirtualPads& pads);
     const char* Status() const;
     bool Enabled() const;
+    bool StartSearch();
+    bool Searching() const;
+    const std::vector<std::array<int, 4>>& FoundServers() const;
+    const char* SearchStatus() const;
 private:
     struct State;
     std::unique_ptr<State> state_;

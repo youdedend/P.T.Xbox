@@ -37,7 +37,11 @@ void Apply(pt::VirtualPads& pads, const dsu::PadState& s) {
 }
 struct DsuClient::State {
     SOCKET socket = INVALID_SOCKET;
-    bool wsa = false;
+    SOCKET search_socket = INVALID_SOCKET;
+    bool wsa = false, search_wsa = false;
+    Clock::time_point search_started{};
+    std::vector<std::array<int, 4>> found;
+    const char* search_status = "Not searched";
     int pad = 0;
     bool live = false;
     bool got_sequence = false;
@@ -50,9 +54,37 @@ DsuClient::DsuClient() : state_(std::make_unique<State>()) {}
 DsuClient::~DsuClient() {
     if (state_->socket != INVALID_SOCKET) closesocket(state_->socket);
     if (state_->wsa) WSACleanup();
+    if (state_->search_socket != INVALID_SOCKET) closesocket(state_->search_socket);
+    if (state_->search_wsa) WSACleanup();
 }
 bool DsuClient::Enabled() const { return state_->socket != INVALID_SOCKET; }
 const char* DsuClient::Status() const { return state_->status; }
+bool DsuClient::Searching() const { return state_->search_socket != INVALID_SOCKET; }
+const std::vector<std::array<int, 4>>& DsuClient::FoundServers() const { return state_->found; }
+const char* DsuClient::SearchStatus() const { return state_->search_status; }
+bool DsuClient::StartSearch() {
+    if (Searching()) return false;
+    state_->found.clear();
+    WSADATA data{};
+    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) { state_->search_status = "Search unavailable"; return false; }
+    state_->search_wsa = true;
+    SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    u_long nonblocking = 1;
+    BOOL broadcast = TRUE;
+    if (sock == INVALID_SOCKET || ioctlsocket(sock, FIONBIO, &nonblocking) != 0 ||
+        setsockopt(sock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&broadcast), sizeof(broadcast)) != 0) {
+        if (sock != INVALID_SOCKET) closesocket(sock);
+        WSACleanup(); state_->search_wsa = false; state_->search_status = "Search socket unavailable"; return false;
+    }
+    sockaddr_in dest{}; dest.sin_family = AF_INET; dest.sin_port = htons(26760); dest.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    const auto request = dsu::VersionRequest(static_cast<uint32_t>(Clock::now().time_since_epoch().count()));
+    if (sendto(sock, reinterpret_cast<const char*>(request.data()), static_cast<int>(request.size()), 0,
+               reinterpret_cast<sockaddr*>(&dest), sizeof(dest)) == SOCKET_ERROR) {
+        closesocket(sock); WSACleanup(); state_->search_wsa = false; state_->search_status = "Broadcast unavailable; enter IP manually"; return false;
+    }
+    state_->search_socket = sock; state_->search_started = Clock::now(); state_->search_status = "Searching on port 26760";
+    return true;
+}
 bool DsuClient::Connect(const std::array<int, 4>& address, int port, int pad) {
     if (Enabled() || port < 1 || port > 65535 || pad < 0 || pad > 3) return false;
     for (int v : address) if (v < 0 || v > 255) return false;
@@ -87,8 +119,28 @@ void DsuClient::Disconnect(pt::VirtualPads& pads) {
     state_->status = "Disconnected";
 }
 void DsuClient::Pump(pt::VirtualPads& pads) {
-    if (!Enabled()) return;
     const auto now = Clock::now();
+    if (Searching()) {
+        for (int i = 0; i < 32; ++i) {
+            std::array<uint8_t, 512> bytes{}; sockaddr_in sender{}; int sender_size = sizeof(sender);
+            const int n = recvfrom(state_->search_socket, reinterpret_cast<char*>(bytes.data()), static_cast<int>(bytes.size()), 0,
+                                   reinterpret_cast<sockaddr*>(&sender), &sender_size);
+            if (n <= 0) break;
+            if (sender.sin_family != AF_INET || ntohs(sender.sin_port) != 26760 ||
+                !dsu::IsVersionResponse(std::span<const uint8_t>(bytes.data(), static_cast<size_t>(n)))) continue;
+            const uint32_t ip = ntohl(sender.sin_addr.s_addr);
+            const std::array<int, 4> address{int((ip >> 24) & 255), int((ip >> 16) & 255), int((ip >> 8) & 255), int(ip & 255)};
+            if (address[0] == 0 || address[0] == 127 || address[0] >= 224 || address[3] == 255) continue;
+            if (state_->found.size() < 8 && std::find(state_->found.begin(), state_->found.end(), address) == state_->found.end())
+                state_->found.push_back(address);
+        }
+        if (now - state_->search_started >= std::chrono::seconds(3)) {
+            closesocket(state_->search_socket); state_->search_socket = INVALID_SOCKET;
+            WSACleanup(); state_->search_wsa = false;
+            state_->search_status = state_->found.empty() ? "None found; enter IP manually" : "Select a found server";
+        }
+    }
+    if (!Enabled()) return;
     const float dt = state_->last_pump.time_since_epoch().count() == 0 ? 0.0f :
         std::chrono::duration<float>(now - state_->last_pump).count();
     state_->last_pump = now;

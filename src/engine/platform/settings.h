@@ -53,6 +53,13 @@ struct AppSettings {
         int rumble_profile = 0;
         int prompt_style = 0;
     } input;
+    struct Dsu {
+        std::array<int, 4> address{192, 168, 1, 1};
+        int port = 26760;
+        int slot = 0;
+        bool auto_connect = false;
+        bool operator==(const Dsu&) const = default;
+    } dsu;
     struct Camera {
         float roll = 1.0f;
         bool third_person = false;
@@ -176,6 +183,7 @@ struct AppSettings {
     struct Ui {
         bool support_prompts = true;
         bool telemetry_hud = false;
+        bool xbox_direct_start = false;
         std::string last_version;
         bool operator==(const Ui&) const = default;
     } ui;

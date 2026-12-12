@@ -225,6 +225,16 @@ bool LoadAppSettings(const std::filesystem::path& path, AppSettings& out) {
     Read(v, "input.rumble", out.input.rumble);
     Read(v, "input.rumble_profile", out.input.rumble_profile);
     Read(v, "input.prompt_style", out.input.prompt_style);
+    Read(v, "dsu.ip1", out.dsu.address[0]);
+    Read(v, "dsu.ip2", out.dsu.address[1]);
+    Read(v, "dsu.ip3", out.dsu.address[2]);
+    Read(v, "dsu.ip4", out.dsu.address[3]);
+    Read(v, "dsu.port", out.dsu.port);
+    Read(v, "dsu.slot", out.dsu.slot);
+    Read(v, "dsu.auto_connect", out.dsu.auto_connect);
+    for (int& octet : out.dsu.address) octet = std::clamp(octet, 0, 255);
+    if (out.dsu.port < 1 || out.dsu.port > 65535) out.dsu.port = 26760;
+    out.dsu.slot = std::clamp(out.dsu.slot, 0, 3);
     Read(v, "network.check_updates", out.network.check_updates);
     Read(v, "network.discord_presence", out.network.discord_presence);
     Read(v, "camera.roll", out.camera.roll);
@@ -388,6 +398,7 @@ bool LoadAppSettings(const std::filesystem::path& path, AppSettings& out) {
         std::isfinite(out.accessibility.gyro_sensitivity) ? std::clamp(out.accessibility.gyro_sensitivity, 0.25f, 4.0f) : 1.0f;
     Read(v, "ui.support_prompts", out.ui.support_prompts);
     Read(v, "ui.telemetry_hud", out.ui.telemetry_hud);
+    Read(v, "ui.xbox_direct_start", out.ui.xbox_direct_start);
     Read(v, "ui.last_version", out.ui.last_version);
     Read(v, "extras.speedrun", out.extras.speedrun);
     Read(v, "extras.livesplit", out.extras.livesplit);
@@ -532,6 +543,15 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& s) {
          << "rumble_profile = " << s.input.rumble_profile << "\n"
          << "; controller button prompts: 0 follow the pad in use, 1 PlayStation, 2 Xbox, 3 Nintendo, 4 Steam\n"
          << "prompt_style = " << s.input.prompt_style << "\n\n"
+         << "[dsu]\n"
+         << "; Xbox DSU endpoint; auto-connect is opt-in, only use trusted LANs\n"
+         << "ip1 = " << s.dsu.address[0] << "\n"
+         << "ip2 = " << s.dsu.address[1] << "\n"
+         << "ip3 = " << s.dsu.address[2] << "\n"
+         << "ip4 = " << s.dsu.address[3] << "\n"
+         << "port = " << s.dsu.port << "\n"
+         << "slot = " << s.dsu.slot << "\n"
+         << "auto_connect = " << (s.dsu.auto_connect ? 1 : 0) << "\n\n"
          << "[camera]\n"
          << "; share of the head's roll the camera takes: 1 as the original (it leans with the walk, most when strafing right), 0 keeps it level\n"
          << "roll = " << s.camera.roll << "\n"
@@ -744,6 +764,8 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& s) {
          << "support_prompts = " << (s.ui.support_prompts ? 1 : 0) << "\n"
          << "; Xbox telemetry HUD: 1 shown, 0 hidden\n"
          << "telemetry_hud = " << (s.ui.telemetry_hud ? 1 : 0) << "\n"
+         << "; Xbox: start P.T. automatically once game data is ready; recovery mode always shows the launcher\n"
+         << "xbox_direct_start = " << (s.ui.xbox_direct_start ? 1 : 0) << "\n"
          << "; the version the last start ran (a new version thanks you for the update once)\n"
          << "last_version = " << s.ui.last_version << "\n";
     if (!s.accessibility.gyro_bias.empty()) {

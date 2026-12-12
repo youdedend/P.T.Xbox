@@ -38,6 +38,19 @@ inline std::array<uint8_t, 28> RegisterAll(uint32_t client_id) {
     Put32(packet.data() + 8, Crc32(packet));
     return packet;
 }
+inline std::array<uint8_t, 20> VersionRequest(uint32_t client_id) {
+    std::array<uint8_t, 20> packet{};
+    packet[0] = 'D'; packet[1] = 'S'; packet[2] = 'U'; packet[3] = 'C';
+    Put16(packet.data() + 4, kVersion); Put16(packet.data() + 6, 4);
+    Put32(packet.data() + 12, client_id); Put32(packet.data() + 16, 0x100000);
+    Put32(packet.data() + 8, Crc32(packet));
+    return packet;
+}
+inline bool IsVersionResponse(std::span<const uint8_t> p) {
+    return (p.size() == 22 || p.size() == 24) && p[0] == 'D' && p[1] == 'S' && p[2] == 'U' && p[3] == 'S' &&
+        Read16(p.data() + 4) == kVersion && Read16(p.data() + 6) == p.size() - 16 &&
+        Read32(p.data() + 16) == 0x100000 && Read32(p.data() + 8) == Crc32(p) && Read16(p.data() + 20) >= kVersion;
+}
 struct PadState {
     uint8_t index = 0;
     bool connected = false;

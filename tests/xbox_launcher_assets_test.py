@@ -31,6 +31,18 @@ class XboxLauncherAssetsTest(unittest.TestCase):
         self.assertIn('ImGui::GetContentRegionAvail().x', helper)
         self.assertNotIn('ImVec2(-1.0f', helper)
 
+    def test_direct_start_and_dsu_stay_opt_in_and_recoverable(self):
+        settings = (ROOT / "src/engine/platform/settings.h").read_text(encoding="utf-8")
+        main = (ROOT / "src/main.cpp").read_text(encoding="utf-8")
+        self.assertIn("bool xbox_direct_start = false", settings)
+        self.assertIn("bool auto_connect = false", settings)
+        self.assertIn("xbox_direct_start && !safe_mode", main)
+        self.assertIn("!first_status_frame, assets_ready", main)
+        self.assertIn("std::chrono::seconds(3)", main)
+        self.assertIn("toggle_xbox_direct_start()", main)
+        self.assertIn("StartSearch()", main)
+        self.assertIn("app.settings.dsu.auto_connect && !safe_mode", main)
+
     def test_telemetry_is_called_only_from_gameplay(self):
         main = (ROOT / "src/main.cpp").read_text(encoding="utf-8")
         self.assertEqual(main.count("DrawXboxTelemetryHud(app, telemetry);"), 1)

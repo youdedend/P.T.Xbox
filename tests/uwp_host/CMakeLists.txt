@@ -108,3 +108,23 @@ if(MSVC)
 else()
   target_compile_options(xbox_imgui_layout_test PRIVATE -Wall -Wextra -Werror)
 endif()
+
+add_executable(xbox_launch_policy_test "${PT_REPO_ROOT}/tests/uwp_host/xbox_launch_policy_test.cpp")
+target_include_directories(xbox_launch_policy_test PRIVATE "${PT_REPO_ROOT}/src")
+if(MSVC)
+  target_compile_options(xbox_launch_policy_test PRIVATE /W4 /WX /utf-8 /EHsc)
+else()
+  target_compile_options(xbox_launch_policy_test PRIVATE -Wall -Wextra -Werror)
+endif()
+
+# MSVC's C++20 std::format lets the host test compile the actual settings I/O
+# without pulling in the renderer, SDL or the Xbox platform libraries.
+if(MSVC)
+  add_executable(xbox_settings_roundtrip_test
+    "${PT_REPO_ROOT}/tests/settings_roundtrip_test.cpp"
+    "${PT_REPO_ROOT}/tests/uwp_host/settings_host_stubs.cpp"
+    "${PT_REPO_ROOT}/src/engine/platform/settings.cpp"
+    "${PT_REPO_ROOT}/src/engine/platform/graphics_presets.cpp")
+  target_include_directories(xbox_settings_roundtrip_test PRIVATE "${PT_REPO_ROOT}/src")
+  target_compile_options(xbox_settings_roundtrip_test PRIVATE /utf-8 /EHsc)
+endif()

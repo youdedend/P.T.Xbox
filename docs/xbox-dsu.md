@@ -1,23 +1,32 @@
 # Xbox DSU controller (experimental)
 
-P.T. can receive controller input and gyroscope data from an existing Android
-DSU/Cemuhook server on the same network. No Android companion app is included.
-The client is off by default and must be connected again each session.
+Use an existing Android DSU/Cemuhook server on a **trusted LAN**. DSU is
+unauthenticated and unencrypted: a device that can impersonate the configured
+server can inject input. It does not transport microphone or speaker audio.
 
-1. Start the DSU server in the Android app and find the phone's IPv4 address,
-   UDP port (normally 26760), and controller slot (0–3).
-2. On Xbox, open **Options** and scroll down to the DSU rows. Set each of the
-   four IP parts, the port, and controller slot with left/right on the D-pad.
-   Choose **DSU connection** and press A to connect. The status appears below
-   the rows; configure a different endpoint after disconnecting.
-3. Start P.T. from Home. The Android controller is exposed as an additional
-   virtual DualShock-style gamepad; the physical Xbox pad is not disabled.
-   Enable gyro in the game's accessibility settings if desired. A lost stream
-   releases the virtual controller after two seconds and retries automatically.
+1. Open **Options > DSU controllers**. **Search network** sends a DSU version
+   request as a local UDP broadcast on port 26760. Select a result and press A to
+   use it; search does not connect automatically. Some Wi-Fi networks or Android
+   apps do not respond to broadcasts. If nothing is found, enter the phone's
+   IPv4 address and port manually, as shown in the app.
+2. Left/right changes a value; X/Y makes larger IP/port steps. Choose slot 0–3
+   and **Connect**. The saved address and slot remain available after restart.
+   **Connect automatically** is opt-in and is suppressed in Safe Mode.
+3. Open the in-game Xbox Debug Menu with LS + RS to connect/disconnect the saved
+   server or change auto-connect. Gyro must also be enabled in the game's
+   accessibility settings. A lost stream releases the virtual controller after
+   two seconds and retries. The Xbox controller remains enabled.
 
-DSU is unauthenticated and unencrypted. Use it only on a trusted LAN; a device
-able to impersonate the selected server could inject controller input. DSU does
-not carry microphone, controller speaker audio, or rumble. Motion axis behavior,
-touch dimensions, network operation, SDL virtual controller support and UWP
-permissions must be verified on the actual console and with the chosen Android
-server; the feature is experimental and is not yet hardware-validated.
+This is a single-server, single-slot implementation inspired by Jadyx's DSU
+settings, **not full Jadyx parity**: Jadyx supports additional discovery,
+server management and player/gyro assignments. Broadcast discovery, Xbox
+network permissions, virtual controller and motion behavior require console
+and Android-app verification. No companion app is included.
+
+# Direct start
+
+**Options > Start game directly** skips the launcher after game data is ready.
+It is off by default. On the next launch a three-second prompt allows any
+button/key to cancel for that launch. The launcher remains available if game
+data is missing or Safe Mode is active. In-game, LS + RS opens the Xbox Debug
+Menu, where **Start game directly** can be turned off for future launches.

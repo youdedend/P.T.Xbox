@@ -60,6 +60,20 @@ int main(int argc, char** argv) {
     const std::filesystem::path ini = dir / "roundtrip.ini";
 
     Check("defaults", Same(RoundTrip(ini, {}), {}));
+    {
+        pt::AppSettings saved{};
+        saved.ui.xbox_direct_start = true;
+        saved.dsu.address = {10, 20, 30, 40};
+        saved.dsu.port = 30422;
+        saved.dsu.slot = 3;
+        saved.dsu.auto_connect = true;
+        const auto restored = RoundTrip(ini, saved);
+        Check("Xbox direct start and DSU settings persist", restored.ui.xbox_direct_start && restored.dsu == saved.dsu);
+        const auto invalid = LoadText(dir / "dsu-invalid.ini", "[dsu]\nip1 = -5\nip2 = 300\nport = 70000\nslot = 20\n");
+        Check("DSU input bounds", invalid.dsu.address[0] == 0 && invalid.dsu.address[1] == 255 &&
+              invalid.dsu.port == 26760 && invalid.dsu.slot == 3);
+    }
+
 
     {
         const std::filesystem::path crc_ini = dir / "crc-recovery.ini";
