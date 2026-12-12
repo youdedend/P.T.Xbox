@@ -86,3 +86,25 @@ if(MSVC)
 else()
   target_compile_options(dsu_protocol_test PRIVATE -Wall -Wextra -Werror)
 endif()
+
+# Exercise the real pinned Dear ImGui Selectable clipping behavior without a GPU.
+if(NOT DEFINED IMGUI_SOURCE_DIR)
+  FetchContent_Declare(imgui_host
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG v1.92.9b-docking
+    GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(imgui_host)
+  set(IMGUI_SOURCE_DIR "${imgui_host_SOURCE_DIR}")
+endif()
+add_library(imgui_host_test_lib STATIC
+  "${IMGUI_SOURCE_DIR}/imgui.cpp" "${IMGUI_SOURCE_DIR}/imgui_draw.cpp"
+  "${IMGUI_SOURCE_DIR}/imgui_widgets.cpp" "${IMGUI_SOURCE_DIR}/imgui_tables.cpp")
+target_include_directories(imgui_host_test_lib PUBLIC "${IMGUI_SOURCE_DIR}")
+add_executable(xbox_imgui_layout_test "${PT_REPO_ROOT}/tests/uwp_host/xbox_imgui_layout_test.cpp")
+target_include_directories(xbox_imgui_layout_test PRIVATE "${PT_REPO_ROOT}/src")
+target_link_libraries(xbox_imgui_layout_test PRIVATE imgui_host_test_lib)
+if(MSVC)
+  target_compile_options(xbox_imgui_layout_test PRIVATE /W4 /WX /utf-8 /EHsc)
+else()
+  target_compile_options(xbox_imgui_layout_test PRIVATE -Wall -Wextra -Werror)
+endif()

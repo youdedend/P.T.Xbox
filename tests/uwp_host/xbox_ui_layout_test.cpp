@@ -16,6 +16,8 @@ int main() {
     const auto wide = pt::ui::XboxCover(1536, 864, 2560, 1080);
     ok = ok && wide.top > 0 && wide.bottom < 1 && near(wide.left, 0) && near(wide.right, 1);
     ok = ok && near(1536 / (864 * (wide.bottom - wide.top)), 2560.0f / 1080.0f);
+    ok = ok && std::abs(pt::ui::XboxMebibytes(53010432.0) - 50.5546875) < 0.0001;
+    ok = ok && std::abs(pt::ui::XboxMebibytes(3986266522.0) - 3801.6) < 0.1;
     std::puts(ok ? "Xbox UI cover geometry: PASS" : "Xbox UI cover geometry: FAIL");
     return ok ? 0 : 1;
 }

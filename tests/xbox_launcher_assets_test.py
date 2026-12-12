@@ -20,6 +20,17 @@ class XboxLauncherAssetsTest(unittest.TestCase):
         self.assertIn('XboxAtlasImage::Hallway, "HallwayBackground.png"', theme)
         self.assertIn('copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Assets"', cmake)
 
+    def test_launcher_rows_use_padded_panels_and_supported_selectable_width(self):
+        main = (ROOT / "src/main.cpp").read_text(encoding="utf-8")
+        helper = (ROOT / "src/engine/ui/xbox_imgui_layout.h").read_text(encoding="utf-8")
+        self.assertIn('BeginChild("##HomeActions", ImVec2(panel_w, -1.0f), ImGuiChildFlags_AlwaysUseWindowPadding)', main)
+        self.assertIn('BeginChild("##SettingsRows", ImVec2(panel_w, -1.0f), ImGuiChildFlags_AlwaysUseWindowPadding)', main)
+        self.assertIn('pt::ui::XboxSelectable(home_actions[i]', main)
+        self.assertIn('pt::ui::XboxSelectable(label.c_str(), settings_selection', main)
+        self.assertIn('pt::ui::XboxSelectable(debug_rows[', main)
+        self.assertIn('ImGui::GetContentRegionAvail().x', helper)
+        self.assertNotIn('ImVec2(-1.0f', helper)
+
     def test_telemetry_is_called_only_from_gameplay(self):
         main = (ROOT / "src/main.cpp").read_text(encoding="utf-8")
         self.assertEqual(main.count("DrawXboxTelemetryHud(app, telemetry);"), 1)

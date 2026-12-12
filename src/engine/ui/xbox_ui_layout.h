@@ -4,6 +4,9 @@
 
 namespace pt::ui {
 
+// DeviceLocalUsage reports bytes, not MiB.
+inline double XboxMebibytes(double bytes) { return bytes / (1024.0 * 1024.0); }
+
 // Normalized crop for aspect-preserving, centered cover on a CoreWindow viewport.
 struct XboxCoverUv { float left, top, right, bottom; };
 inline XboxCoverUv XboxCover(float image_width, float image_height, float view_width, float view_height) {

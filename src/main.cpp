@@ -249,6 +249,9 @@ bool ProbeD3D12(std::string& reason) {
 #include "engine/platform/user_data.h"
 #include "engine/platform/graphics_presets.h"
 #include "engine/platform/virtual_pad.h"
+#ifdef PT_XBOX_UWP
+#include "engine/ui/xbox_imgui_layout.h"
+#endif
 #include "engine/voice/microphone.h"
 #include "engine/voice/voice_recognizer.h"
 #include "game/archive.h"
@@ -9360,8 +9363,7 @@ int RunGame(App& app, pt::Vfs& vfs
                     std::format("VSync: {}", app.settings.display.vsync ? "On" : "Off"),
                     "Close Debug Menu"};
                 for (int i = 0; i < static_cast<int>(debug_rows.size()); ++i) {
-                    if (ImGui::Selectable(debug_rows[static_cast<size_t>(i)].c_str(), xbox_debug_selection == i, 0,
-                                          ImVec2(-1.0f, 54.0f * scale))) {
+                    if (pt::ui::XboxSelectable(debug_rows[static_cast<size_t>(i)].c_str(), xbox_debug_selection == i, 54.0f * scale)) {
                         xbox_debug_selection = i;
                         if (i == 0) toggle_xbox_telemetry();
                         else if (i == 1) cycle_xbox_fps_cap();
@@ -11158,7 +11160,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 if (page == XboxSetupPage::Home) {
                     const float panel_w = std::min(content_w * 0.42f, 580.0f * ui_scale);
                     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.025f, 0.023f, 0.021f, 0.48f));
-                    ImGui::BeginChild("##HomeActions", ImVec2(panel_w, -1.0f), false);
+                    ImGui::BeginChild("##HomeActions", ImVec2(panel_w, -1.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
                     pt::ui::DrawXboxLogo(125.0f * ui_scale);
                     pt::ui::PushXboxHeaderFont();
                     ImGui::TextUnformatted("A HIDEO KOJIMA GAME");
@@ -11167,8 +11169,8 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     static constexpr const char* home_actions[] = {"PLAY P.T.", "Browse storage", "Rescan", "Options", "Debug", "Exit P.T."};
                     for (int i = 0; i < static_cast<int>(std::size(home_actions)); ++i) {
                         ImGui::BeginDisabled(i == 0 && !assets_ready);
-                        const bool clicked = ImGui::Selectable(home_actions[i], home_selection == i, 0,
-                                                               ImVec2(-1.0f, (i == 0 ? 66.0f : 46.0f) * ui_scale));
+                        const bool clicked = pt::ui::XboxSelectable(home_actions[i], home_selection == i,
+                                                                  (i == 0 ? 66.0f : 46.0f) * ui_scale);
                         outline_selected(home_selection == i);
                         ImGui::EndDisabled();
                         if (clicked) { home_selection = i; activate_home(); }
@@ -11312,7 +11314,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 } else if (page == XboxSetupPage::Settings) {
                     const float panel_w = std::min(content_w * 0.42f, 580.0f * ui_scale);
                     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.025f, 0.023f, 0.021f, 0.72f));
-                    ImGui::BeginChild("##SettingsRows", ImVec2(panel_w, -1.0f), false);
+                    ImGui::BeginChild("##SettingsRows", ImVec2(panel_w, -1.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
                     pt::ui::DrawXboxLogo(65.0f * ui_scale);
                     pt::ui::PushXboxHeaderFont();
                     ImGui::TextUnformatted("OPTIONS");
@@ -11331,8 +11333,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         ImGui::BeginDisabled(!enabled);
                         ImGui::PushID(i);
                         const std::string label = std::format("{}    {}", names[static_cast<size_t>(i)], values[static_cast<size_t>(i)]);
-                        const bool clicked = ImGui::Selectable(label.c_str(), settings_selection == i, 0,
-                                                               ImVec2(-1.0f, 60.0f * ui_scale));
+                        const bool clicked = pt::ui::XboxSelectable(label.c_str(), settings_selection == i, 60.0f * ui_scale);
                         outline_selected(settings_selection == i);
                         ImGui::PopID();
                         ImGui::EndDisabled();
@@ -11386,7 +11387,8 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::TextWrapped("Adapter: %s", device.adapter.empty() ? "Unknown" : device.adapter.c_str());
                     double gpu_used = 0.0, gpu_budget = 0.0;
                     app.renderer.Gpu().DeviceLocalUsage(gpu_used, gpu_budget);
-                    if (gpu_budget > 0.0) ImGui::Text("GPU allocation: %.0f / %.0f MiB", gpu_used, gpu_budget);
+                    if (gpu_budget > 0.0) ImGui::Text("GPU allocation: %.0f / %.0f MiB", pt::ui::XboxMebibytes(gpu_used),
+                                                       pt::ui::XboxMebibytes(gpu_budget));
                     else ImGui::TextDisabled("GPU allocation budget is not currently reported.");
                     ImGui::Spacing();
                     ImGui::Separator();
