@@ -254,6 +254,8 @@ bool ProbeD3D12(std::string& reason) {
 #include "engine/ui/xbox_imgui_layout.h"
 #include "engine/ui/xbox_concept_layout.h"
 #include "engine/ui/xbox_concept_widgets.h"
+#include "engine/render/xbox_performance.h"
+#include "engine/platform/xbox_log_policy.h"
 #endif
 #include "engine/voice/microphone.h"
 #include "engine/voice/voice_recognizer.h"
@@ -7358,6 +7360,9 @@ int RunGame(App& app, pt::Vfs& vfs
     XboxTelemetry local_xbox_telemetry;
     XboxTelemetry& telemetry = xbox_telemetry ? *xbox_telemetry : local_xbox_telemetry;
     telemetry.frames.Reset();
+    std::chrono::steady_clock::time_point xbox_perf_last_present{};
+    std::vector<float> xbox_present_intervals;
+    xbox_present_intervals.reserve(900);
     bool xbox_debug_menu = false;
     bool xbox_debug_chord_was_down = false;
     bool xbox_debug_was_paused = false;
@@ -7621,7 +7626,11 @@ int RunGame(App& app, pt::Vfs& vfs
     vfx_pass.AddPipelineWarmup(pipeline_warmup, pt::SceneRenderer::kHdrTargetFormat, pt::SceneRenderer::kDepthTargetFormat,
                                pt::SceneRenderer::kPostTargetFormat);
     app.renderer.AddPipelineWarmup(pipeline_warmup);
+#ifdef PT_XBOX_UWP
+    pipeline_warmup.Start(1);
+#else
     pipeline_warmup.Start(std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u));
+#endif
     const bool shaders_cold = app.renderer.Context().pipeline_cache_cold;
     bool pipelines_warm = false;
     bool shader_screen = shader_screen_wanted;
@@ -9444,6 +9453,18 @@ int RunGame(App& app, pt::Vfs& vfs
         } else if (!vr && options.headless) {
             base_render_extent = {options.width, options.height};
         }
+#ifdef PT_XBOX_UWP
+        if (!vr && app.window && base_render_extent.width && base_render_extent.height) {
+            const auto performance = pt::xbox::PerformanceRenderSize(base_render_extent.width, base_render_extent.height);
+            static VkExtent2D logged_performance{};
+            if (logged_performance.width != performance.width || logged_performance.height != performance.height) {
+                logged_performance = {performance.width, performance.height};
+                pt::LogInfo("uwp performance: fixed scene {}x{} -> display {}x{} (60 FPS target; spatial composite)",
+                            performance.width, performance.height, base_render_extent.width, base_render_extent.height);
+            }
+            base_render_extent = {performance.width, performance.height};
+        }
+#endif
         app.renderer.SetRenderExtent(base_render_extent);
         if (photo_mode) {
             const int language = std::clamp(game.Options().subtitle_language, 0, pt::game::UiAssets::kLanguageCount - 1);
@@ -9769,7 +9790,15 @@ int RunGame(App& app, pt::Vfs& vfs
             const auto part_t5 = std::chrono::steady_clock::now();
             app.renderer.EndFrame(app.window != nullptr);
 #ifdef PT_XBOX_UWP
-            if (app.window) telemetry.frames.PresentedFrame(std::chrono::steady_clock::now());
+            if (app.window) {
+                const auto presented = std::chrono::steady_clock::now();
+                telemetry.frames.PresentedFrame(presented);
+                if (xbox_perf_last_present.time_since_epoch().count() != 0) {
+                    const float ms = std::chrono::duration<float, std::milli>(presented - xbox_perf_last_present).count();
+                    if (ms > 0.0f && ms < 1000.0f && xbox_present_intervals.size() < 1200) xbox_present_intervals.push_back(ms);
+                }
+                xbox_perf_last_present = presented;
+            }
 #endif
             if (!first_frame_shown) {
                 first_frame_shown = true;
@@ -9988,6 +10017,18 @@ int RunGame(App& app, pt::Vfs& vfs
                             app.settings.upscaling.quality, app.settings.upscaling.frame_generation,
                             app.settings.display.vsync ? "on" : "off", app.settings.display.fps_limit, game.Floor().CurrentFloorName(),
                             ui_ready && ui.MenuOpen() ? ", menu open" : "", frozen_note, cpu_status.empty() ? "" : "; ", cpu_status);
+#ifdef PT_XBOX_UWP
+                if (!xbox_present_intervals.empty()) {
+                    const auto over_budget = std::count_if(xbox_present_intervals.begin(), xbox_present_intervals.end(),
+                                                           [](float ms) { return ms > 17.5f; });
+                    std::sort(xbox_present_intervals.begin(), xbox_present_intervals.end());
+                    const size_t last = xbox_present_intervals.size() - 1;
+                    pt::LogInfo("uwp present intervals: {} samples, p95 {:.2f} ms, p99 {:.2f} ms, max {:.2f} ms, {} over 17.5 ms (CPU present intervals, not GPU time)",
+                                xbox_present_intervals.size(), xbox_present_intervals[last * 95 / 100],
+                                xbox_present_intervals[last * 99 / 100], xbox_present_intervals.back(), over_budget);
+                    xbox_present_intervals.clear();
+                }
+#endif
                 ScanThirdPartyTools();
                 status_start = status_now;
                 status_frames = 0;
@@ -10026,6 +10067,11 @@ int RunGame(App& app, pt::Vfs& vfs
             if (reflex_paced) {
                 cap = 0;
             }
+#ifdef PT_XBOX_UWP
+            const SDL_DisplayID pacing_display = SDL_GetDisplayForWindow(app.window);
+            const SDL_DisplayMode* pacing_mode = pacing_display ? SDL_GetCurrentDisplayMode(pacing_display) : nullptr;
+            if (pt::xbox::DisplayPacesCap(app.settings.display.vsync, cap, pacing_mode ? pacing_mode->refresh_rate : 0.0f)) cap = 0;
+#endif
             if (cap > 0) {
                 const auto period = std::chrono::nanoseconds(1000000000LL / cap);
                 const auto now = std::chrono::steady_clock::now();
@@ -10287,6 +10333,9 @@ std::string XboxStorageSize(uint64_t bytes) {
 }
 
 bool IsXboxRemovablePath(const std::filesystem::path& path) {
+    // LocalState is commonly on Q:, which is in D:..Z: but is not USB.
+    if (pt::xbox::PathInside(path.lexically_normal().wstring(), pt::uwp::LocalStateFolder().lexically_normal().wstring()) ||
+        pt::xbox::PathInside(path.lexically_normal().wstring(), pt::uwp::InstalledPackageFolder().lexically_normal().wstring())) return false;
     const std::wstring root = path.root_name().wstring();
     if (root.size() < 2 || root[1] != L':') return false;
     const wchar_t drive = root[0] >= L'a' && root[0] <= L'z' ? root[0] - (L'a' - L'A') : root[0];
@@ -10426,6 +10475,8 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     const auto primary_log_status = pt::LogGetXboxStatus().primary;
     pt::uwp::BootLog(std::format("primary log {}: {} (error {})", pt::os::PathToUtf8(log_path),
                                   primary_log_status.open ? "OPEN" : "FAILED", primary_log_status.error));
+    if (primary_log_status.rotation_error)
+        pt::uwp::BootLog(std::format("primary log rotation failed with error {}; new session log still opened", primary_log_status.rotation_error));
     pt::LogInfo("uwp: primary log at {} (build {})", pt::os::PathToUtf8(log_path), PT_BUILD_ID);
 
     pt::IoSetMainThread();
@@ -10953,7 +11004,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
             pt::uwp::BootLog("diagnostics: flush and export requested");
             pt::LogFlush();
             if (!IsXboxRemovablePath(game_dir)) {
-                setup_status = "Logs flushed. Select a game folder on USB to export them.";
+                setup_status = "LocalState logs flushed. Select a game folder on USB to export them.";
                 return;
             }
             const auto status = pt::LogGetXboxStatus();
@@ -11540,7 +11591,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::Separator();
                     ImGui::Text("Session log:  %s", log_status.primary.open ? "OPEN" : "NOT OPEN");
                     ImGui::Separator();
-                    ImGui::Text("USB mirror:  %s", log_status.mirror.open ? "OPEN" : "NOT OPEN");
+                    ImGui::Text("Game-folder mirror: %s", log_status.mirror.open ? "OPEN" : "INACTIVE");
                     ImGui::Separator();
                     ImGui::Text("Bytes written:  %llu", static_cast<unsigned long long>(log_status.primary.bytes));
                     ImGui::Separator();
@@ -11584,7 +11635,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::Separator();
                     ImGui::Text("Session log:  %s", log_status.primary.open ? "OPEN" : "NOT OPEN");
                     ImGui::Separator();
-                    ImGui::Text("USB mirror:  %s", log_status.mirror.open ? "OPEN" : "NOT OPEN");
+                    ImGui::Text("Game-folder mirror: %s", log_status.mirror.open ? "OPEN" : "INACTIVE");
                     ImGui::Separator();
                     ImGui::Text("Bytes written:  %llu", static_cast<unsigned long long>(log_status.primary.bytes));
                     ImGui::Separator();
@@ -11638,11 +11689,16 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                         draw_debug_path(label, sink.path);
                         ImGui::Text("%s  |  error %u  |  %llu bytes written", sink.open ? "OPEN" : "FAILED",
                                     static_cast<unsigned>(sink.error), static_cast<unsigned long long>(sink.bytes));
+                        if (sink.rotation_error) ImGui::Text("Backup rotation error: %u", sink.rotation_error);
+                        if (sink.dropped_lines) ImGui::Text("Mirror queue dropped %llu lines", static_cast<unsigned long long>(sink.dropped_lines));
                     };
                     draw_log_status("Primary session log (LocalState)", log_status.primary);
                     draw_debug_path("Previous session backup", user_dir / "pt.prev.log");
                     draw_debug_path("Boot log (LocalState)", user_dir / "pt_boot.log");
-                    draw_log_status("USB mirror (active game-data drive)", log_status.mirror);
+                    const auto boot_status = pt::uwp::GetBootLogStatus();
+                    ImGui::Text("Boot sink: %s  |  error %u  |  rotation error %u", boot_status.started ? "OPENED" : "FAILED",
+                                boot_status.error, boot_status.rotation_error);
+                    draw_log_status("Game-folder mirror (when game is on USB)", log_status.mirror);
                     if (!game_dir.empty()) draw_debug_path("Active game-data folder", game_dir);
                     if (local_state_space_known) {
                         ImGui::Text("LocalState free space: %s of %s", XboxStorageSize(local_state_free_bytes).c_str(),
@@ -11806,6 +11862,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
     }
     pt::LogExit(result, "normal end");
     pt::LogFlush();
+    pt::LogSetMirrorFile({}); // drain the asynchronous game-folder mirror on clean exit
     pt::uwp::StopNetLogServer();
     pt::uwp::DeleteFileFromApp(boot_guard_path);
     return result;

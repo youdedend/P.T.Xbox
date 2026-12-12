@@ -53,6 +53,9 @@ Windows::Foundation::EventRegistrationToken g_resuming_token{};
 Windows::Foundation::EventRegistrationToken g_back_requested_token{};
 std::atomic_flag g_seh_crash_log_active = ATOMIC_FLAG_INIT;
 std::atomic<bool> g_boot_log_started{false};
+std::atomic_flag g_boot_log_busy = ATOMIC_FLAG_INIT;
+std::atomic<unsigned long> g_boot_log_error{0};
+std::atomic<unsigned long> g_boot_rotation_error{0};
 
 void RegisterSuspendingHandler() {
     try {
@@ -115,23 +118,50 @@ std::string PathToUtf8(const std::filesystem::path& path) {
 void BootLogImpl(const char* message) {
     // Keep this path independent of SDL, stdio, and the normal logger: this function is
     // called from WinMain before CoreApplication::Run and from early crash handlers.
+    // Never wait on the logger from an exception handler or another boot thread.
+    if (g_boot_log_busy.test_and_set(std::memory_order_acquire)) return;
+    struct ReleaseBootLog { ~ReleaseBootLog() { g_boot_log_busy.clear(std::memory_order_release); } } release;
     try {
         auto folder = Windows::Storage::ApplicationData::Current->LocalFolder;
-        if (folder == nullptr || folder->Path == nullptr) return;
+        if (folder == nullptr || folder->Path == nullptr) {
+            g_boot_log_error.store(ERROR_PATH_NOT_FOUND);
+            OutputDebugStringA("pt boot log: LocalState unavailable\n");
+            return;
+        }
         wchar_t path[MAX_PATH] = {};
-        if (wcslen(folder->Path->Data()) + 14 >= _countof(path)) return;
+        if (wcslen(folder->Path->Data()) + 20 >= _countof(path)) {
+            g_boot_log_error.store(ERROR_BUFFER_OVERFLOW);
+            OutputDebugStringA("pt boot log: LocalState path too long\n");
+            return;
+        }
         wcscpy_s(path, folder->Path->Data());
         wcscat_s(path, L"\\pt_boot.log");
 
-        const bool first = !g_boot_log_started.exchange(true, std::memory_order_acq_rel);
-        bool rotate_ok = true;
+        const bool first = !g_boot_log_started.load(std::memory_order_acquire);
+        DWORD rotation_error = 0;
         if (first) {
             wchar_t previous[MAX_PATH] = {};
             wcscpy_s(previous, folder->Path->Data());
             wcscat_s(previous, L"\\pt_boot.prev.log");
             WIN32_FILE_ATTRIBUTE_DATA data{};
             if (GetFileAttributesExFromAppW(path, GetFileExInfoStandard, &data)) {
-                rotate_ok = CopyFileFromAppW(path, previous, FALSE) != FALSE;
+                wchar_t temporary[MAX_PATH] = {};
+                wcscpy_s(temporary, folder->Path->Data());
+                wcscat_s(temporary, L"\\pt_boot.prev.tmp");
+                bool rotated = CopyFileFromAppW(path, temporary, FALSE) != FALSE;
+                if (rotated) {
+                    WIN32_FILE_ATTRIBUTE_DATA previous_data{};
+                    if (GetFileAttributesExFromAppW(previous, GetFileExInfoStandard, &previous_data))
+                        rotated = ReplaceFileFromAppW(previous, temporary, nullptr, 0, nullptr, nullptr) != FALSE;
+                    else
+                        rotated = MoveFileFromAppW(temporary, previous) != FALSE;
+                }
+                if (!rotated) {
+                    rotation_error = GetLastError();
+                    if (!rotation_error) rotation_error = ERROR_WRITE_FAULT;
+                    g_boot_rotation_error.store(rotation_error);
+                    DeleteFileFromAppW(temporary);
+                }
             }
         }
         CREATEFILE2_EXTENDED_PARAMETERS ext{};
@@ -139,12 +169,21 @@ void BootLogImpl(const char* message) {
         ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
         ext.dwFileFlags = FILE_FLAG_WRITE_THROUGH;
         HANDLE file = CreateFile2FromAppW(path, FILE_APPEND_DATA | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, first && rotate_ok ? CREATE_ALWAYS : OPEN_ALWAYS, &ext);
-        if (file == INVALID_HANDLE_VALUE) return;
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, first ? CREATE_ALWAYS : OPEN_EXISTING, &ext);
+        if (file == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            g_boot_log_error.store(error);
+            if (!first && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND))
+                g_boot_log_started.store(false, std::memory_order_release);
+            OutputDebugStringA("pt boot log: open failed; retrying on next message\n");
+            return;
+        }
+        g_boot_log_error.store(0);
+        if (first) g_boot_log_started.store(true, std::memory_order_release);
 
         SYSTEMTIME now{};
         GetSystemTime(&now);
-        if (first && rotate_ok) {
+        if (first) {
             char banner[256];
             const int banner_len = _snprintf_s(banner, sizeof(banner), _TRUNCATE,
                 "=== NEW SESSION %04u-%02u-%02uT%02u:%02u:%02u.%03uZ (%s) ===\r\n",
@@ -152,8 +191,14 @@ void BootLogImpl(const char* message) {
                 static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute), static_cast<unsigned>(now.wSecond),
                 static_cast<unsigned>(now.wMilliseconds), PT_BUILD_ID);
             DWORD written = 0;
-            if (banner_len > 0) WriteFile(file, banner, static_cast<DWORD>(banner_len), &written, nullptr);
-            FlushFileBuffers(file);
+            if (banner_len > 0 && (!WriteFile(file, banner, static_cast<DWORD>(banner_len), &written, nullptr) || written != static_cast<DWORD>(banner_len)))
+                g_boot_log_error.store(GetLastError() ? GetLastError() : ERROR_WRITE_FAULT);
+            if (rotation_error) {
+                char warning[128];
+                const int len = _snprintf_s(warning, sizeof(warning), _TRUNCATE, "WARNING: previous boot log rotation failed (error %lu)\r\n", rotation_error);
+                if (len > 0 && !WriteFile(file, warning, static_cast<DWORD>(len), &written, nullptr)) g_boot_log_error.store(GetLastError());
+            }
+            if (!FlushFileBuffers(file)) g_boot_log_error.store(GetLastError());
         }
         char line[2048];
         const int n = _snprintf_s(line, sizeof(line), _TRUNCATE,
@@ -165,15 +210,26 @@ void BootLogImpl(const char* message) {
             LARGE_INTEGER end{};
             if (SetFilePointerEx(file, end, nullptr, FILE_END)) {
                 DWORD written = 0;
-                if (WriteFile(file, line, static_cast<DWORD>(n), &written, nullptr) && written == static_cast<DWORD>(n)) {
-                    FlushFileBuffers(file);
-                }
+                if (!WriteFile(file, line, static_cast<DWORD>(n), &written, nullptr) || written != static_cast<DWORD>(n))
+                    g_boot_log_error.store(GetLastError() ? GetLastError() : ERROR_WRITE_FAULT);
+                else if (!FlushFileBuffers(file)) g_boot_log_error.store(GetLastError());
+            } else {
+                g_boot_log_error.store(GetLastError());
             }
         }
         CloseHandle(file);
     } catch (Platform::Exception^) {
+        g_boot_log_error.store(ERROR_GEN_FAILURE);
+        OutputDebugStringA("pt boot log: WinRT exception\n");
     } catch (...) {
+        g_boot_log_error.store(ERROR_GEN_FAILURE);
+        OutputDebugStringA("pt boot log: unexpected exception\n");
     }
+}
+
+BootLogStatus GetBootLogStatus() noexcept {
+    return {g_boot_log_started.load(), static_cast<uint32_t>(g_boot_log_error.load()),
+            static_cast<uint32_t>(g_boot_rotation_error.load())};
 }
 
 int64_t NowUtcMillis() {

@@ -19,6 +19,8 @@ struct XboxLogSinkStatus {
     bool open;
     uint32_t error;
     uint64_t bytes;
+    uint32_t rotation_error;
+    uint64_t dropped_lines;
 };
 struct XboxLogStatus { XboxLogSinkStatus primary; XboxLogSinkStatus mirror; };
 XboxLogStatus LogGetXboxStatus();

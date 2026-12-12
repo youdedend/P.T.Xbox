@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <fileapifromapp.h>
 #include "uwp_platform.h"
+#include "engine/core/xbox_async_log_queue.h"
 #endif
 
 #include <algorithm>
@@ -30,16 +31,24 @@ struct XboxLogFile {
     HANDLE handle = INVALID_HANDLE_VALUE;
     std::filesystem::path path;
     DWORD error = 0;
+    DWORD rotation_error = 0;
     uint64_t bytes = 0;
 };
 XboxLogFile g_primary;
 XboxLogFile g_mirror;
+// The worker owns g_mirror while running; snapshots are atomic and never wait
+// for slow/removable media. g_log_mutex protects path changes and queue setup.
+std::atomic<DWORD> g_mirror_error{0};
+std::atomic<uint64_t> g_mirror_bytes{0};
+pt::xbox::AsyncLogQueue g_mirror_queue;
 #else
 FILE* g_log_file = nullptr;
 #endif
 #ifdef PT_XBOX_UWP
 std::atomic<bool> g_boot_log_mirror{false};
 std::atomic<bool> g_boot_phase{true};
+std::string g_xbox_session_id;
+std::chrono::steady_clock::time_point g_primary_open_attempt{};
 #endif
 std::chrono::steady_clock::time_point g_last_durable_flush{};
 uint64_t g_tick = 0;
@@ -90,16 +99,20 @@ void OpenXboxLog(XboxLogFile& file, const std::filesystem::path& path, std::stri
     CloseXboxLog(file);
     file.path = path;
     file.error = 0;
+    file.rotation_error = 0;
     file.bytes = 0;
     if (path.empty()) return;
     if (path.has_parent_path()) uwp::CreateDirectoriesFromApp(path.parent_path());
-    // Copy, rather than rename, so the current log remains intact if rotation fails.
+    // Stage before replacing the previous backup. A failed copy must not
+    // corrupt the last good .prev file. Rotation failure is visible, but must
+    // not silently leave the old current log masquerading as this session.
     if (uwp::FileExistsFromApp(path)) {
-        auto previous = path.parent_path() / (path.stem().wstring() + L".prev" + path.extension().wstring());
-        if (!uwp::CopyFileFromApp(path, previous)) {
-            file.error = GetLastError();
-            if (!file.error) file.error = ERROR_WRITE_FAULT;
-            return;
+        const auto previous = path.parent_path() / (path.stem().wstring() + L".prev" + path.extension().wstring());
+        const auto temporary = path.parent_path() / (path.stem().wstring() + L".prev.tmp");
+        if (!uwp::CopyFileFromApp(path, temporary) || !uwp::MoveFileFromApp(temporary, previous, true)) {
+            file.rotation_error = GetLastError();
+            if (!file.rotation_error) file.rotation_error = ERROR_WRITE_FAULT;
+            uwp::DeleteFileFromApp(temporary);
         }
     }
     CREATEFILE2_EXTENDED_PARAMETERS ext{};
@@ -118,7 +131,21 @@ void OpenXboxLog(XboxLogFile& file, const std::filesystem::path& path, std::stri
         static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute), static_cast<unsigned>(now.wSecond),
         static_cast<unsigned>(now.wMilliseconds), static_cast<int>(std::min<size_t>(session_id.size(), 100)), session_id.data());
     if (n > 0) WriteXboxLog(file, std::string_view(banner, static_cast<size_t>(n)));
+    if (file.rotation_error) {
+        char warning[128];
+        const int count = std::snprintf(warning, sizeof(warning), "WARNING: previous log rotation failed (error %lu)\r\n",
+                                        static_cast<unsigned long>(file.rotation_error));
+        if (count > 0) WriteXboxLog(file, std::string_view(warning, static_cast<size_t>(count)));
+    }
     FlushXboxLog(file);
+}
+
+void RetryXboxPrimaryIfNeeded() {
+    const auto now = std::chrono::steady_clock::now();
+    if (g_primary.handle != INVALID_HANDLE_VALUE || g_log_path.empty() ||
+        now - g_primary_open_attempt < std::chrono::seconds(5)) return;
+    g_primary_open_attempt = now;
+    OpenXboxLog(g_primary, g_log_path, g_xbox_session_id);
 }
 
 void FlushForMessage(LogLevel level) {
@@ -127,7 +154,7 @@ void FlushForMessage(LogLevel level) {
         g_last_durable_flush.time_since_epoch().count() == 0 ||
         now - g_last_durable_flush >= std::chrono::seconds(2)) {
         FlushXboxLog(g_primary);
-        FlushXboxLog(g_mirror);
+        g_mirror_queue.RequestFlush();
         g_last_durable_flush = now;
     }
 }
@@ -150,6 +177,8 @@ void LogSetFile(const std::filesystem::path& path, std::string_view session_id) 
     std::lock_guard lock(g_log_mutex);
     g_log_path = path;
 #ifdef PT_XBOX_UWP
+    g_xbox_session_id.assign(session_id);
+    g_primary_open_attempt = std::chrono::steady_clock::now();
     OpenXboxLog(g_primary, path, session_id);
 #else
     if (g_log_file) { FlushFile(g_log_file, true); std::fclose(g_log_file); }
@@ -163,16 +192,28 @@ bool LogSetMirrorFile(const std::filesystem::path& path, std::string_view sessio
     std::lock_guard lock(g_log_mutex);
     if (path == g_log_path && !path.empty()) return false;
     if (!path.empty() && path == g_mirror.path && g_mirror.handle != INVALID_HANDLE_VALUE) return true;
+    g_mirror_queue.Stop();
     OpenXboxLog(g_mirror, path, session_id);
-    return path.empty() || g_mirror.handle != INVALID_HANDLE_VALUE;
+    g_mirror_error = g_mirror.error;
+    g_mirror_bytes = g_mirror.bytes;
+    if (g_mirror.handle != INVALID_HANDLE_VALUE) {
+        g_mirror_queue.Start([](std::string_view line) {
+            WriteXboxLog(g_mirror, line);
+            g_mirror_error.store(g_mirror.error);
+            g_mirror_bytes.store(g_mirror.bytes);
+        }, [] {
+            FlushXboxLog(g_mirror);
+            g_mirror_error.store(g_mirror.error);
+        });
+    }
+    return path.empty() || (g_mirror.handle != INVALID_HANDLE_VALUE && g_mirror.error == 0);
 }
 
 XboxLogStatus LogGetXboxStatus() {
     std::lock_guard lock(g_log_mutex);
-    const auto snapshot = [](const XboxLogFile& f) {
-        return XboxLogSinkStatus{f.path, f.handle != INVALID_HANDLE_VALUE, f.error, f.bytes};
-    };
-    return {snapshot(g_primary), snapshot(g_mirror)};
+    return {{g_primary.path, g_primary.handle != INVALID_HANDLE_VALUE, g_primary.error, g_primary.bytes, g_primary.rotation_error, 0},
+            {g_mirror.path, g_mirror.handle != INVALID_HANDLE_VALUE, g_mirror_error.load(), g_mirror_bytes.load(),
+             g_mirror.rotation_error, g_mirror_queue.Dropped()}};
 }
 #endif
 
@@ -191,13 +232,14 @@ void LogWrite(LogLevel level, std::string_view text) {
     }
     std::fprintf(stderr, "[%9.3f] %-5s %s%.*s\n", seconds, LevelTag(level), tick, static_cast<int>(text.size()), text.data());
 #ifdef PT_XBOX_UWP
+    RetryXboxPrimaryIfNeeded();
     char xbox_prefix[64];
     const int prefix_size = std::snprintf(xbox_prefix, sizeof(xbox_prefix), "[%9.3f] %-5s %s", seconds, LevelTag(level), tick);
     std::string xbox_line(xbox_prefix, static_cast<size_t>(std::max(prefix_size, 0)));
     xbox_line.append(text);
     xbox_line.append("\r\n");
     WriteXboxLog(g_primary, xbox_line);
-    WriteXboxLog(g_mirror, xbox_line);
+    if (g_mirror.handle != INVALID_HANDLE_VALUE) g_mirror_queue.Enqueue(xbox_line);
 #else
     if (g_log_file) {
         std::fprintf(g_log_file, "[%9.3f] %-5s %s%.*s\n", seconds, LevelTag(level), tick, static_cast<int>(text.size()), text.data());
@@ -235,7 +277,7 @@ bool LogTryWrite(LogLevel level, std::string_view text) {
     line.append(text);
     line.append("\r\n");
     WriteXboxLog(g_primary, line);
-    WriteXboxLog(g_mirror, line);
+    if (g_mirror.handle != INVALID_HANDLE_VALUE) g_mirror_queue.Enqueue(line);
 #else
     if (g_log_file) {
         std::fprintf(g_log_file, "[%9.3f] %-5s %.*s\n", seconds, LevelTag(level), static_cast<int>(text.size()), text.data());
@@ -249,7 +291,7 @@ void LogFlush() {
     std::lock_guard lock(g_log_mutex);
 #ifdef PT_XBOX_UWP
     FlushXboxLog(g_primary);
-    FlushXboxLog(g_mirror);
+    g_mirror_queue.RequestFlush();
 #else
     FlushFile(g_log_file, true);
 #endif

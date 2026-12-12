@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <chrono>
+#ifdef PT_XBOX_UWP
+#include <SDL3/SDL_thread.h>
+#endif
 
 namespace pt::vk {
 namespace {
@@ -33,6 +36,9 @@ void PipelineWarmup::Start(uint32_t threads) {
 }
 
 void PipelineWarmup::Work() {
+#ifdef PT_XBOX_UWP
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+#endif
     MarkPipelineWarmupThread();
     for (size_t i = next_++; i < jobs_.size(); i = next_++) {
         pipelines_ += jobs_[i]();

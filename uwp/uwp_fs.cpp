@@ -21,6 +21,7 @@
 
 #include "uwp_platform.h"
 #include "uwp_pkg_extract.h"
+#include "engine/platform/xbox_log_policy.h"
 
 namespace pt::uwp {
 
@@ -457,6 +458,8 @@ BootstrapResult BootstrapGameAssets(const BootstrapProgressFn& on_progress, cons
                         return res;
                     }
                     if (FileExistsFromApp(f)) {
+                        // Do not import an old session log as if it belonged to this run.
+                        if (pt::xbox::IsDiagnosticFile(PathUtf8(f.filename()))) { ++idx; continue; }
                         report("Copying P.T. game files from USB to internal SSD...", PathUtf8(f.filename()), idx,
                                usb_files.size());
                         // One line per file: a copy that stalls on a slow/stuck USB device shows

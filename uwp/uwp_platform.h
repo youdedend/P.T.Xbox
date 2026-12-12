@@ -41,6 +41,9 @@ bool DisableXboxLayoutScaling() noexcept;
 // Pumps pending CoreWindow::Dispatcher events on the UI thread (ProcessAllIfPresent).
 void PumpCoreWindowEvents();
 
+struct BootLogStatus { bool started; uint32_t error; uint32_t rotation_error; };
+BootLogStatus GetBootLogStatus() noexcept;
+
 // Writable UWP LocalState folder (ApplicationData::Current->LocalFolder->Path).
 std::filesystem::path LocalStateFolder();
 

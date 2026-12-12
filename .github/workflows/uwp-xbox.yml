@@ -49,6 +49,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Xbox tearing audit tests failed ($LASTEXITCODE)" }
           python tests/xbox_launcher_assets_test.py -v
           if ($LASTEXITCODE -ne 0) { throw "Xbox launcher asset tests failed ($LASTEXITCODE)" }
+          python tests/xbox_performance_logging_test.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Xbox performance/logging tests failed ($LASTEXITCODE)" }
 
       - name: Xbox pre-flight audit + readiness scorecard
         shell: pwsh
@@ -78,6 +80,9 @@ jobs:
           Invoke-Step "run-xbox-ui-layout-test" { ./build-host-tests/Release/xbox_ui_layout_test.exe }
           Invoke-Step "run-xbox-imgui-layout-test" { ./build-host-tests/Release/xbox_imgui_layout_test.exe }
           Invoke-Step "run-xbox-concept-test" { ./build-host-tests/Release/xbox_concept_test.exe }
+          Invoke-Step "run-xbox-performance-test" { ./build-host-tests/Release/xbox_performance_test.exe }
+          Invoke-Step "run-xbox-async-log-test" { ./build-host-tests/Release/xbox_async_log_queue_test.exe }
+          Invoke-Step "run-xbox-log-policy-test" { ./build-host-tests/Release/xbox_log_policy_test.exe }
           Invoke-Step "run-dsu-protocol-test" { ./build-host-tests/Release/dsu_protocol_test.exe }
           Invoke-Step "run-xbox-launch-policy-test" { ./build-host-tests/Release/xbox_launch_policy_test.exe }
           Invoke-Step "run-xbox-settings-roundtrip-test" { ./build-host-tests/Release/xbox_settings_roundtrip_test.exe "$env:RUNNER_TEMP/pt-settings-host-test" }
