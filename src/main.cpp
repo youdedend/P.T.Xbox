@@ -11484,6 +11484,13 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     previous_setting = settings_selection;
                     ImGui::EndChild();
                     ImGui::PopStyleVar(2);
+                    // Do not hide persistence failures behind the scrolling settings list.
+                    if (setup_status.find("could not be saved") != std::string::npos) {
+                        ImGui::SetCursorPos(ImVec2(concept_layout.left + concept_layout.width + 24.0f * ui_scale, concept_layout.options_rows_y));
+                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 400.0f * ui_scale);
+                        ImGui::TextColored(pt::ui::ThemeTokens::danger, "%s", setup_status.c_str());
+                        ImGui::PopTextWrapPos();
+                    }
                 } else if (page == XboxSetupPage::Dsu) {
                     const float panel_w = std::min(content_w * 0.50f, 700.0f * ui_scale);
                     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.025f, 0.023f, 0.021f, 0.78f));
@@ -11543,10 +11550,15 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                                                 debug_selection == 1, row_w, 56.0f * ui_scale, ui_scale, concept_body, 23.0f)) {
                         debug_selection = 1; activate_debug();
                     }
-                    if (!setup_status.empty()) ImGui::TextWrapped("%s", setup_status.c_str());
                     ImGui::EndChild();
                     ImGui::PopStyleColor();
                     ImGui::PopStyleVar();
+                    if (!setup_status.empty()) {
+                        ImGui::SetCursorPosX(concept_layout.left);
+                        ImGui::PushTextWrapPos(concept_layout.left + concept_layout.debug_width);
+                        ImGui::TextWrapped("%s", setup_status.c_str());
+                        ImGui::PopTextWrapPos();
+                    }
                 } else {
                     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.025f, 0.023f, 0.021f, 0.86f));
                     ImGui::BeginChild("##DiagnosticsInfo", ImVec2(std::min(content_w * 0.50f, 720.0f * ui_scale), -1.0f), true);
