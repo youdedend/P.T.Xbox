@@ -191,7 +191,8 @@ void LogSetFile(const std::filesystem::path& path, std::string_view session_id) 
 bool LogSetMirrorFile(const std::filesystem::path& path, std::string_view session_id) {
     std::lock_guard lock(g_log_mutex);
     if (path == g_log_path && !path.empty()) return false;
-    if (!path.empty() && path == g_mirror.path && g_mirror.handle != INVALID_HANDLE_VALUE) return true;
+    if (!path.empty() && path == g_mirror.path && g_mirror.handle != INVALID_HANDLE_VALUE)
+        return g_mirror_error.load() == 0 && g_mirror_queue.Dropped() == 0;
     g_mirror_queue.Stop();
     OpenXboxLog(g_mirror, path, session_id);
     g_mirror_error = g_mirror.error;
@@ -206,7 +207,7 @@ bool LogSetMirrorFile(const std::filesystem::path& path, std::string_view sessio
             g_mirror_error.store(g_mirror.error);
         });
     }
-    return path.empty() || (g_mirror.handle != INVALID_HANDLE_VALUE && g_mirror.error == 0);
+    return path.empty() || (g_mirror.handle != INVALID_HANDLE_VALUE && g_mirror_error.load() == 0);
 }
 
 XboxLogStatus LogGetXboxStatus() {
