@@ -161,6 +161,10 @@ public:
     void SetGrainNoise(gpu::ImageViewHandle view);
 
     void SetRenderExtent(VkExtent2D extent) { render_extent_ = extent; }
+#ifdef PT_XBOX_UWP
+    void SetXboxFsr1Enabled(bool enabled) { xbox_fsr1_enabled_ = enabled; }
+    const char* XboxFsr1Status() const;
+#endif
     void SetXrFrame(const XrFrame& frame) { xr_frame_ = frame; xr_pending_ = true; }
     static constexpr VkExtent2D kHudExtent{1920, 1080};
 
@@ -288,6 +292,12 @@ private:
     gpu::PipelineLayoutHandle composite_layout_;
     gpu::PipelineHandle composite_pipeline_;
     gpu::PipelineHandle final_composite_pipeline_;
+#ifdef PT_XBOX_UWP
+    gpu::PipelineHandle xbox_fsr1_pipeline_;
+    bool xbox_fsr1_enabled_ = false;
+    bool xbox_fsr1_attempted_ = false;
+    bool xbox_fsr1_active_ = false;
+#endif
     gpu::BindingLayoutHandle layer_set_layout_;
     gpu::BindingPoolHandle layer_pool_;
     gpu::PipelineLayoutHandle layer_layout_;

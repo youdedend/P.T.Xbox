@@ -13,6 +13,24 @@ settings may reduce FPS, use more memory and affect in-game overlay resolution.
 The 60 FPS target is not a guarantee: CPU stalls, shader compilation, streaming,
 a 30 FPS cap, VSync, display refresh and Xbox Dev Mode limits can all affect it.
 
+## Experimental FSR 1 EASU
+
+Turn **FSR 1 EASU** on in launcher **Options**, or use **LS + RS** in game and
+select that row. It is off by default, saved and can be toggled live. Set
+**Render resolution** below the actual display extent (for example, 720p on
+a 1080p output); Native at 1:1 has nothing to upscale. The debug menu shows
+whether EASU is active, waiting for SDR or a lower resolution, or unavailable.
+
+This is AMD's FSR 1 **EASU spatial scaling only**; RCAS sharpening is not
+implemented. It runs only for SDR presentation. HDR, 1:1, downscaling, XR and
+screenshots use the existing composite path; a failed pipeline also falls
+back to that path. Some game overlays already drawn into the scene are scaled;
+the top UI layer remains separately composited. The launcher is unaffected.
+EASU adds GPU work compared with the previous basic scaler. Any performance
+benefit comes from the lower render resolution, not from EASU itself, and a 4K
+upscale or the first pipeline creation may be costly. No performance or visual
+quality result is confirmed until tested on the console.
+
 The gameplay HUD's milliseconds are **present intervals**, not GPU time. Every
 ten seconds `pt.log` records average CPU/GPU timings and a separate present
 interval summary (p95, p99, maximum and intervals above 17.5 ms). For a useful

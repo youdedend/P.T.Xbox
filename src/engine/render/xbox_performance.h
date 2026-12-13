@@ -40,6 +40,13 @@ inline RenderSize SelectedRenderSize(uint32_t width, uint32_t height, int select
     return {std::min(width, even(width * scale)), std::min(height, even(height * scale))};
 }
 
+// The experimental EASU composite is only used for an actual SDR upscale.
+inline bool Fsr1Eligible(bool enabled, bool sdr, bool xr, RenderSize input, RenderSize output) {
+    return enabled && sdr && !xr && input.width && input.height &&
+           output.width >= input.width && output.height >= input.height &&
+           (output.width > input.width || output.height > input.height);
+}
+
 // Present(1,0) already paces a 60 FPS cap on a ~60 Hz display. Do not bypass
 // 30 FPS or a 60 FPS cap on high-refresh/unknown-refresh displays.
 inline bool DisplayPacesCap(bool vsync, int cap, float refresh_hz) {

@@ -196,6 +196,7 @@ bool LoadAppSettings(const std::filesystem::path& path, AppSettings& out) {
     Read(v, "display.vsync", out.display.vsync);
     Read(v, "display.fps_limit", out.display.fps_limit);
     Read(v, "display.xbox_render_resolution", out.display.xbox_render_resolution);
+    Read(v, "display.xbox_fsr1", out.display.xbox_fsr1);
     Read(v, "display.hdr", out.display.hdr);
     Read(v, "display.hdr_paper_white", out.display.hdr_paper_white);
     Read(v, "display.hdr_peak", out.display.hdr_peak);
@@ -494,6 +495,8 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& s) {
          << "fps_limit = " << s.display.fps_limit << "\n"
          << "; Xbox render resolution: 0 720p, 1 900p, 2 1080p, 3 native (display output remains unchanged)\n"
          << "xbox_render_resolution = " << pt::xbox::NormalizeResolution(s.display.xbox_render_resolution) << "\n"
+         << "; Experimental Xbox FSR 1 EASU, SDR only; HDMI output is unchanged\n"
+         << "xbox_fsr1 = " << (s.display.xbox_fsr1 ? 1 : 0) << "\n"
          << "hdr = " << (s.display.hdr ? 1 : 0) << "\n"
          << "; HDR output levels in nits: paper white (80 to 500) is the picture's white and the menus, the peak (400 to 4000) is how bright\n"
          << "; the lamps, the flashlight and the glow around them go; a peak of 0 takes the display's own, 1000 where Windows does not tell it\n"

@@ -113,6 +113,7 @@ add_custom_command(TARGET pt POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Assets" "${PT_APPX_STAGE_DIR}/Assets"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets/fonts" "${PT_APPX_STAGE_DIR}/fonts"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${google_sbc_SOURCE_DIR}/LICENSE" "${PT_APPX_STAGE_DIR}/licenses/google-libsbc-Apache-2.0.txt"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/ffx_fsr1/LICENSE.txt" "${PT_APPX_STAGE_DIR}/licenses/AMD-FSR1-MIT.txt"
   VERBATIM)
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/assets/survival")

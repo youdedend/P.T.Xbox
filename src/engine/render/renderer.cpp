@@ -31,6 +31,9 @@
 #include "engine/core/log.h"
 #include "engine/core/crash_report.h"
 #include "engine/render/hdr_output.h"
+#ifdef PT_XBOX_UWP
+#include "engine/render/xbox_performance.h"
+#endif
 #include "engine/render/hdr_png.h"
 #include "engine/render/pipeline_cache_store.h"
 #include "engine/render/upscale/frame_generation.h"
@@ -585,6 +588,12 @@ void Renderer::Shutdown() {
         DestroyXr();
     }
 #endif
+#ifdef PT_XBOX_UWP
+    if (xbox_fsr1_pipeline_) gpu_->DestroyPipeline(xbox_fsr1_pipeline_);
+    xbox_fsr1_pipeline_ = {};
+    xbox_fsr1_attempted_ = false;
+    xbox_fsr1_active_ = false;
+#endif
     if (final_composite_pipeline_) gpu_->DestroyPipeline(final_composite_pipeline_);
     if (layer_pipeline_) gpu_->DestroyPipeline(layer_pipeline_);
     if (layer_layout_) gpu_->DestroyPipelineLayout(layer_layout_);
@@ -938,6 +947,16 @@ void Renderer::CompositePush(float (&out)[32], float mode, gpu::Extent2D extent,
                             std::exp2(l.exposure), l.contrast, l.highlights, l.shadows, l.saturation, l.highlight_saturation, l.blowout, 0.0f};
     std::copy(std::begin(push), std::end(push), std::begin(out));
 }
+
+#ifdef PT_XBOX_UWP
+const char* Renderer::XboxFsr1Status() const {
+    if (!xbox_fsr1_enabled_) return "Off";
+    if (output_mode_ != RendererOutputMode::Sdr) return "Standby: SDR only";
+    if (xbox_fsr1_active_) return "Active (EASU)";
+    if (xbox_fsr1_attempted_ && !xbox_fsr1_pipeline_) return "Unavailable: shader failed";
+    return "Standby: choose a lower render resolution";
+}
+#endif
 
 void Renderer::Composite(gpu::CommandList& cmd, gpu::BindingSetHandle set, float mode, gpu::Extent2D extent, gpu::Format target_format,
                          gpu::Offset2D offset, bool with_top_ui, bool grain_off) {
@@ -2158,6 +2177,12 @@ bool Renderer::ResizeSwapchainD3D12() {
     const RendererOutputMode previous_mode = output_mode_;
     output_format_ = ChooseOutputD3D12(hwnd);
     if (output_format_ != previous_format) {
+#ifdef PT_XBOX_UWP
+        if (xbox_fsr1_pipeline_) gpu_->DestroyPipeline(xbox_fsr1_pipeline_);
+        xbox_fsr1_pipeline_ = {};
+        xbox_fsr1_attempted_ = false;
+        xbox_fsr1_active_ = false;
+#endif
         if (composite_pipeline_) gpu_->DestroyPipeline(composite_pipeline_);
         composite_pipeline_ = {};
         if (!BuildCompositePipeline(output_format_, composite_pipeline_)) {
@@ -2402,6 +2427,9 @@ void Renderer::EndFrameD3D12(bool draw_ui) {
     list.UseTargets({{&present_target_, Layout::TransferSrc}});
     output_ready_ = true;
     gpu::RenderTarget* shown = &present_target_;
+#ifdef PT_XBOX_UWP
+    xbox_fsr1_active_ = false;
+#endif
 #ifdef _WIN32
     const gpu::Extent2D window_extent{static_cast<uint32_t>(std::max(d3d12_window_w_, 1)), static_cast<uint32_t>(std::max(d3d12_window_h_, 1))};
     if (presenting_ && (window_extent.width != extent.width || window_extent.height != extent.height)) {
@@ -2422,13 +2450,42 @@ void Renderer::EndFrameD3D12(bool draw_ui) {
         if (window_target_.Valid()) {
             list.UseTargets({{&window_target_, Layout::ColorAttachment}});
             gpu::Attachment window_color{window_target_.image.view, gpu::LoadOp::Clear, {{0.0f, 0.0f, 0.0f, 1.0f}}};
-            list.BeginRendering({{0, 0}, window_extent}, {&window_color, 1});
             const float scale = std::min(static_cast<float>(window_extent.width) / static_cast<float>(extent.width),
                                          static_cast<float>(window_extent.height) / static_cast<float>(extent.height));
             const gpu::Extent2D fitted{std::max(1u, static_cast<uint32_t>(extent.width * scale)), std::max(1u, static_cast<uint32_t>(extent.height * scale))};
-            Composite(list, final_set_, 1.0f, fitted, output_format_,
-                      {static_cast<int32_t>((window_extent.width - fitted.width) / 2), static_cast<int32_t>((window_extent.height - fitted.height) / 2)},
-                      true);
+            const gpu::Offset2D offset{static_cast<int32_t>((window_extent.width - fitted.width) / 2),
+                                       static_cast<int32_t>((window_extent.height - fitted.height) / 2)};
+#ifdef PT_XBOX_UWP
+            // EASU expects display-referred SDR; leave HDR, 1:1, downscaling,
+            // screenshots and XR on the existing compositor. A shader failure
+            // is non-fatal and falls back to the original bilinear path.
+            const bool fsr_wanted = xbox::Fsr1Eligible(xbox_fsr1_enabled_, output_mode_ == RendererOutputMode::Sdr, xr,
+                                                        {extent.width, extent.height}, {fitted.width, fitted.height});
+            if (fsr_wanted && !xbox_fsr1_attempted_) {
+                xbox_fsr1_attempted_ = true;
+                if (!BuildCompositePipeline(output_format_, xbox_fsr1_pipeline_, "xbox_fsr1_composite.frag"))
+                    LogWarn("uwp FSR 1 EASU: shader unavailable; using original composite");
+                else LogInfo("uwp FSR 1 EASU: pipeline ready (SDR, no RCAS)");
+            }
+            xbox_fsr1_active_ = fsr_wanted && static_cast<bool>(xbox_fsr1_pipeline_);
+#endif
+            list.BeginRendering({{0, 0}, window_extent}, {&window_color, 1});
+#ifdef PT_XBOX_UWP
+            if (xbox_fsr1_active_) {
+                list.BeginLabel("FSR 1 EASU SDR composite");
+                list.SetViewport({offset, fitted});
+                list.BindPipeline(gpu::BindPoint::Graphics, xbox_fsr1_pipeline_);
+                list.BindSets(gpu::BindPoint::Graphics, composite_layout_, 0, {&final_set_, 1});
+                float push[32];
+                CompositePush(push, 1.0f, fitted, true, false);
+                push[30] = static_cast<float>(fitted.width);
+                push[31] = static_cast<float>(fitted.height);
+                list.PushConstants(composite_layout_, gpu::ShaderStage::Fragment, 0, sizeof(push), push);
+                list.Draw(3, 1, 0, 0);
+                list.EndLabel();
+            } else
+#endif
+            Composite(list, final_set_, 1.0f, fitted, output_format_, offset, true);
             list.EndPass();
             list.UseTargets({{&window_target_, Layout::TransferSrc}});
             shown = &window_target_;

@@ -15,6 +15,13 @@ int main() {
               size(0, 1080, 2, 0, 1080) && size(1920, 0, 3, 1920, 0) &&
               size(1, 10000, 0, 1, 720) && size(3840, 2160, -1, 1280, 720) &&
               NormalizeResolution(99) == 0 && NextResolution(3) == 0 && NextResolution(0) == 1;
+    ok = ok && Fsr1Eligible(true, true, false, {1280, 720}, {1920, 1080}) &&
+         !Fsr1Eligible(false, true, false, {1280, 720}, {1920, 1080}) &&
+         !Fsr1Eligible(true, false, false, {1280, 720}, {1920, 1080}) &&
+         !Fsr1Eligible(true, true, true, {1280, 720}, {1920, 1080}) &&
+         !Fsr1Eligible(true, true, false, {1920, 1080}, {1920, 1080}) &&
+         !Fsr1Eligible(true, true, false, {1920, 1080}, {1280, 720}) &&
+         !Fsr1Eligible(true, true, false, {0, 720}, {1920, 1080});
     ok = ok && DisplayPacesCap(true, 60, 59.94f) && DisplayPacesCap(true, 60, 60.0f) &&
          !DisplayPacesCap(false, 60, 60.0f) && !DisplayPacesCap(true, 30, 60.0f) &&
          !DisplayPacesCap(true, 60, 120.0f) && !DisplayPacesCap(true, 60, 0.0f);

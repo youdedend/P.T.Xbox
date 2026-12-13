@@ -7693,6 +7693,11 @@ int RunGame(App& app, pt::Vfs& vfs
         app.settings.display.xbox_render_resolution = pt::xbox::NextResolution(app.settings.display.xbox_render_resolution);
         save_xbox_settings();
     };
+    const auto toggle_xbox_fsr1 = [&]() {
+        app.settings.display.xbox_fsr1 = !app.settings.display.xbox_fsr1;
+        app.renderer.SetXboxFsr1Enabled(app.settings.display.xbox_fsr1);
+        save_xbox_settings();
+    };
     const auto toggle_xbox_debug_menu = [&]() {
         xbox_debug_menu = !xbox_debug_menu;
         pending_input = {};
@@ -8426,8 +8431,8 @@ int RunGame(App& app, pt::Vfs& vfs
         xbox_debug_chord_was_down = debug_chord_down;
         if (xbox_debug_menu) {
             if (!debug_chord_toggled) {
-                if (polled.raw_pressed & pt::kRawUp) xbox_debug_selection = (xbox_debug_selection + 7) % 8;
-                if (polled.raw_pressed & pt::kRawDown) xbox_debug_selection = (xbox_debug_selection + 1) % 8;
+                if (polled.raw_pressed & pt::kRawUp) xbox_debug_selection = (xbox_debug_selection + 8) % 9;
+                if (polled.raw_pressed & pt::kRawDown) xbox_debug_selection = (xbox_debug_selection + 1) % 9;
                 if (polled.raw_pressed & pt::kRawCircle) {
                     toggle_xbox_debug_menu();
                 } else if (polled.raw_pressed & pt::kRawCross) {
@@ -8439,6 +8444,7 @@ int RunGame(App& app, pt::Vfs& vfs
                     case 4: toggle_xbox_dsu(); break;
                     case 5: toggle_xbox_dsu_auto(); break;
                     case 6: cycle_xbox_resolution(); break;
+                    case 7: toggle_xbox_fsr1(); break;
                     default: toggle_xbox_debug_menu(); break;
                     }
                 }
@@ -9393,7 +9399,7 @@ int RunGame(App& app, pt::Vfs& vfs
                 ImGui::SetWindowFontScale(scale);
                 ImGui::TextColored(pt::ui::ThemeTokens::accent, "%s  /  LIVE DEBUG", app.xbox_tier.c_str());
                 ImGui::Spacing();
-                const std::array<std::string, 8> debug_rows = {
+                const std::array<std::string, 9> debug_rows = {
                     std::format("Telemetry HUD: {}", app.settings.ui.telemetry_hud ? "On" : "Off"),
                     std::format("FPS cap: {}", XboxFpsCapLabel(app.settings.display.fps_limit)),
                     std::format("VSync: {}", app.settings.display.vsync ? "On" : "Off"),
@@ -9401,6 +9407,7 @@ int RunGame(App& app, pt::Vfs& vfs
                     std::format("DSU: {}", dsu_client ? dsu_client->Status() : "Unavailable"),
                     std::format("DSU auto-connect: {}", app.settings.dsu.auto_connect ? "On" : "Off"),
                     std::format("Render resolution: {}", pt::xbox::ResolutionLabel(app.settings.display.xbox_render_resolution)),
+                    std::format("FSR 1 EASU: {}", app.settings.display.xbox_fsr1 ? "On" : "Off"),
                     "Close Debug Menu"};
                 ImGui::BeginChild("##XboxDebugRows", ImVec2(0, std::max(120.0f, ImGui::GetContentRegionAvail().y - 200.0f * scale)), false);
                 for (int i = 0; i < static_cast<int>(debug_rows.size()); ++i) {
@@ -9413,12 +9420,14 @@ int RunGame(App& app, pt::Vfs& vfs
                         else if (i == 4) toggle_xbox_dsu();
                         else if (i == 5) toggle_xbox_dsu_auto();
                         else if (i == 6) cycle_xbox_resolution();
+                        else if (i == 7) toggle_xbox_fsr1();
                         else toggle_xbox_debug_menu();
                     }
                     if (xbox_debug_selection == i && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);
                 }
                 ImGui::EndChild();
                 if (!xbox_settings_status.empty()) ImGui::TextWrapped("%s", xbox_settings_status.c_str());
+                ImGui::TextWrapped("FSR 1: %s", app.renderer.XboxFsr1Status());
                 ImGui::Spacing();
                 telemetry.RefreshRam(std::chrono::steady_clock::now());
                 if (telemetry.frames.fps > 0.0)
@@ -9477,6 +9486,9 @@ int RunGame(App& app, pt::Vfs& vfs
             }
             base_render_extent = {performance.width, performance.height};
         }
+#endif
+#ifdef PT_XBOX_UWP
+        app.renderer.SetXboxFsr1Enabled(app.settings.display.xbox_fsr1);
 #endif
         app.renderer.SetRenderExtent(base_render_extent);
         if (photo_mode) {
@@ -10971,6 +10983,8 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 app.settings.ui.xbox_direct_start = !app.settings.ui.xbox_direct_start;
             } else if (index == 6) {
                 app.settings.display.xbox_render_resolution = pt::xbox::NextResolution(app.settings.display.xbox_render_resolution);
+            } else if (index == 7) {
+                app.settings.display.xbox_fsr1 = !app.settings.display.xbox_fsr1;
             }
             save_setting();
         };
@@ -10991,7 +11005,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
             } else return;
         };
         const auto activate_setting = [&](int index) {
-            if (index == 7) { dsu_selection = 0; set_page(XboxSetupPage::Dsu); }
+            if (index == 8) { dsu_selection = 0; set_page(XboxSetupPage::Dsu); }
             else toggle_setting(index);
         };
         const auto activate_dsu = [&](int index) {
@@ -11084,7 +11098,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     } else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
                         const int direction = button == SDL_GAMEPAD_BUTTON_DPAD_UP ? -1 : 1;
                         if (page == XboxSetupPage::Home) MoveXboxSelection(home_selection, 3, direction);
-                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 8, direction);
+                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 9, direction);
                         else if (page == XboxSetupPage::Dsu) MoveXboxSelection(dsu_selection, 11, direction);
                         else if (page == XboxSetupPage::Diagnostics) {
                             if (debug_details) debug_scroll_delta += direction * 140.0f;
@@ -11151,7 +11165,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     } else if (key == SDLK_UP || key == SDLK_DOWN) {
                         const int direction = key == SDLK_UP ? -1 : 1;
                         if (page == XboxSetupPage::Home) MoveXboxSelection(home_selection, 3, direction);
-                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 8, direction);
+                        else if (page == XboxSetupPage::Settings) MoveXboxSelection(settings_selection, 9, direction);
                         else if (page == XboxSetupPage::Dsu) MoveXboxSelection(dsu_selection, 11, direction);
                         else if (page == XboxSetupPage::Diagnostics) {
                             if (debug_details) debug_scroll_delta += direction * 140.0f;
@@ -11524,15 +11538,15 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
                     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, concept_layout.option_gap));
                     ImGui::BeginChild("##SettingsRows", ImVec2(panel_w + 24.0f * ui_scale, -1.0f), false);
-                    const std::array<const char*, 8> names = {"VSync", "FPS cap", "HDR output", "Controller vibration", "Telemetry HUD",
-                        "Start game directly", "Render resolution", "DSU controllers"};
-                    const std::array<const char*, 8> descriptions = {"Synchronize display updates", "Limits gameplay frame rate", "Use HDR when available",
-                        "Enable controller vibration", "Show performance in gameplay", "Skip the launcher when ready", "Higher resolution may reduce FPS", "Connect a phone running a DSU server"};
-                    const std::array<std::string, 8> values = {
+                    const std::array<const char*, 9> names = {"VSync", "FPS cap", "HDR output", "Controller vibration", "Telemetry HUD",
+                        "Start game directly", "Render resolution", "FSR 1 EASU", "DSU controllers"};
+                    const std::array<const char*, 9> descriptions = {"Synchronize display updates", "Limits gameplay frame rate", "Use HDR when available",
+                        "Enable controller vibration", "Show performance in gameplay", "Skip the launcher when ready", "Higher resolution may reduce FPS", "SDR only; needs lower render resolution", "Connect a phone running a DSU server"};
+                    const std::array<std::string, 9> values = {
                         app.settings.display.vsync ? "On" : "Off", XboxFpsCapLabel(app.settings.display.fps_limit),
                         safe_mode ? "Safe Mode" : !hdmi.hdr_active ? "Unavailable" : app.settings.display.hdr ? "On" : "Off",
                         app.settings.input.rumble ? "On" : "Off", app.settings.ui.telemetry_hud ? "On" : "Off",
-                        app.settings.ui.xbox_direct_start ? "On" : "Off", pt::xbox::ResolutionLabel(app.settings.display.xbox_render_resolution), ">"};
+                        app.settings.ui.xbox_direct_start ? "On" : "Off", pt::xbox::ResolutionLabel(app.settings.display.xbox_render_resolution), app.settings.display.xbox_fsr1 ? "On" : "Off", ">"};
                     static int previous_setting = -1;
                     for (int i = 0; i < static_cast<int>(names.size()); ++i) {
                         const bool selected = settings_selection == i;

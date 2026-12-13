@@ -232,7 +232,7 @@ jobs:
             build-uwp\shaders
           key: ${{ steps.uwp-cache.outputs.cache-primary-key }}
 
-      - name: Audit AppContainer PE imports, 66 DXIL shaders, pack & sign MSIX
+      - name: Audit AppContainer PE imports, 67 DXIL shaders, pack & sign MSIX
         shell: pwsh
         env:
           XBOX_CERT_PFX_BASE64: ${{ secrets.XBOX_CERT_PFX_BASE64 }}

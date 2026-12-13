@@ -157,7 +157,7 @@ if ($GameDataDir -ne "") {
 
 $auditArgs = @((Join-Path $repoRoot "scripts\audit-uwp-imports.py"), $ptExe, "--stage-dir", $stageDir)
 if (-not $SkipShaderCountCheck) {
-    $auditArgs += @("--expect-shader-count", "66")
+    $auditArgs += @("--expect-shader-count", "67")
 }
 & python @auditArgs
 if ($LASTEXITCODE -ne 0) {
