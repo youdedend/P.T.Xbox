@@ -11321,18 +11321,25 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     const std::array<std::pair<const char*, XboxSetupPage>, 3> pages = {{{"HOME", XboxSetupPage::Home},
                                                                                           {"OPTIONS", XboxSetupPage::Settings},
                                                                                           {"DEBUG", XboxSetupPage::Diagnostics}}};
+                    pt::ui::XboxBumperBadge("LB", ui_scale);
+                    ImGui::SameLine(0.0f, 18.0f * ui_scale);
                     for (const auto& tab : pages) {
-                        ImGui::PushStyleColor(ImGuiCol_Text, (tab.second == page || (page == XboxSetupPage::Dsu && tab.second == XboxSetupPage::Settings)) ? pt::ui::ThemeTokens::text : pt::ui::ThemeTokens::muted_text);
+                        const bool active = tab.second == page || (page == XboxSetupPage::Dsu && tab.second == XboxSetupPage::Settings);
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(234/255.0f, 226/255.0f, 214/255.0f, active ? 1.0f : 0.55f));
                         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0, 0, 0, 0));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0, 0, 0, 0));
                         if (ImGui::SmallButton(tab.first)) set_page(tab.second);
-                        if (tab.second == page || (page == XboxSetupPage::Dsu && tab.second == XboxSetupPage::Settings)) {
+                        if (active) {
                             ImDrawList* dl = ImGui::GetWindowDrawList();
                             const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-                            dl->AddLine(ImVec2(a.x, b.y), ImVec2(b.x, b.y), IM_COL32(219, 158, 97, 255), 2.0f * ui_scale);
+                            dl->AddLine(ImVec2(a.x, b.y), ImVec2(b.x, b.y), IM_COL32(212, 155, 84, 40), 5.0f * ui_scale);
+                            dl->AddLine(ImVec2(a.x, b.y), ImVec2(b.x, b.y), IM_COL32(212, 155, 84, 255), 1.7f * ui_scale);
                         }
-                        ImGui::PopStyleColor(2);
-                        ImGui::SameLine(0.0f, 28.0f * ui_scale);
+                        ImGui::PopStyleColor(4);
+                        ImGui::SameLine(0.0f, 22.0f * ui_scale);
                     }
+                    pt::ui::XboxBumperBadge("RB", ui_scale);
                 }
                 ImGui::PopFont();
 
@@ -11365,47 +11372,48 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.play_y));
                     ImGui::BeginDisabled(!assets_ready);
                     const bool play_clicked = pt::ui::XboxConceptCard("##Play", "PLAY P.T.", ">", nullptr,
-                        home_selection == 0, panel_w, concept_layout.play_height, ui_scale, concept_header, 42.0f);
+                        home_selection == 0, panel_w, concept_layout.play_height, ui_scale, concept_header, 42.0f, false,
+                        pt::ui::XboxCardStyle::Primary);
                     ImGui::EndDisabled();
                     if (play_clicked && assets_ready) { home_selection = 0; activate_home(); }
                     ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.secondary_y));
                     const float gap = 12.0f * ui_scale;
                     const float browse_w = (panel_w - gap) * 0.59f;
                     const ImVec2 browse_pos = ImGui::GetCursorScreenPos();
-                    if (pt::ui::XboxConceptCard("##Browse", "Browse storage", nullptr, nullptr, home_selection == 1,
-                                                browse_w, concept_layout.secondary_height, ui_scale, concept_body, 23.0f, true)) {
+                    if (pt::ui::XboxConceptCard("##Browse", "BROWSE STORAGE", nullptr, nullptr, home_selection == 1,
+                                                browse_w, concept_layout.secondary_height, ui_scale, concept_body, 23.0f, true,
+                                                pt::ui::XboxCardStyle::Secondary)) {
                         home_selection = 1; activate_home();
                     }
                     ImDrawList* home_draw = ImGui::GetWindowDrawList();
-                    const float iy = browse_pos.y + concept_layout.secondary_height * 0.5f;
-                    const float ix = browse_pos.x + 24.0f * ui_scale;
-                    home_draw->AddRect(ImVec2(ix, iy - 8*ui_scale), ImVec2(ix + 26*ui_scale, iy + 9*ui_scale), IM_COL32(155,155,155,255), 2*ui_scale, 0, 2*ui_scale);
-                    home_draw->AddLine(ImVec2(ix + 2*ui_scale, iy - 11*ui_scale), ImVec2(ix + 11*ui_scale, iy - 11*ui_scale), IM_COL32(155,155,155,255), 2*ui_scale);
+                    pt::ui::XboxFolderIcon(home_draw, ImVec2(browse_pos.x + 37*ui_scale,
+                                                           browse_pos.y + concept_layout.secondary_height*0.5f), ui_scale);
                     ImGui::SameLine(0.0f, gap);
                     const ImVec2 rescan_pos = ImGui::GetCursorScreenPos();
-                    if (pt::ui::XboxConceptCard("##Rescan", "Rescan", nullptr, nullptr, home_selection == 2,
-                                                panel_w - browse_w - gap, concept_layout.secondary_height, ui_scale, concept_body, 23.0f, true)) {
+                    if (pt::ui::XboxConceptCard("##Rescan", "RESCAN", nullptr, nullptr, home_selection == 2,
+                                                panel_w - browse_w - gap, concept_layout.secondary_height, ui_scale, concept_body, 23.0f, true,
+                                                pt::ui::XboxCardStyle::Secondary)) {
                         home_selection = 2; activate_home();
                     }
-                    home_draw->AddCircle(ImVec2(rescan_pos.x + 37*ui_scale, rescan_pos.y + concept_layout.secondary_height*0.5f),
-                                         11*ui_scale, IM_COL32(155,155,155,255), 16, 2*ui_scale);
+                    pt::ui::XboxRefreshIcon(home_draw, ImVec2(rescan_pos.x + 37*ui_scale,
+                                                            rescan_pos.y + concept_layout.secondary_height*0.5f), ui_scale);
                     ImGui::SetCursorPos(ImVec2(concept_layout.left, concept_layout.status_y));
-                    const ImVec2 status = ImGui::GetCursorScreenPos();
-                    home_draw->AddRectFilled(status, ImVec2(status.x + panel_w, status.y + concept_layout.status_height), IM_COL32(24,24,24,220), 5*ui_scale);
-                    home_draw->AddRect(status, ImVec2(status.x + panel_w, status.y + concept_layout.status_height), IM_COL32(86,82,78,150), 5*ui_scale);
-                    home_draw->AddCircleFilled(ImVec2(status.x + 38*ui_scale, status.y + 35*ui_scale), 15*ui_scale,
-                                               assets_ready ? IM_COL32(99,180,106,255) : IM_COL32(175,143,91,255));
-                    if (assets_ready) {
-                        home_draw->AddLine(ImVec2(status.x + 31*ui_scale, status.y + 35*ui_scale), ImVec2(status.x + 36*ui_scale, status.y + 40*ui_scale), IM_COL32(24,40,25,255), 2*ui_scale);
-                        home_draw->AddLine(ImVec2(status.x + 36*ui_scale, status.y + 40*ui_scale), ImVec2(status.x + 45*ui_scale, status.y + 30*ui_scale), IM_COL32(24,40,25,255), 2*ui_scale);
+                    const auto status_kind = assets_ready ? pt::ui::XboxDataStatus::Ready
+                                             : !is_done ? pt::ui::XboxDataStatus::Searching : pt::ui::XboxDataStatus::Missing;
+                    pt::ui::XboxConceptStatusBar(panel_w, concept_layout.status_height, ui_scale, concept_body, status_kind);
+                    // Preserve actionable scan failures, save failures, and the opt-in direct-start countdown.
+                    const bool show_detail = !setup_status.empty() && (!assets_ready ||
+                        (auto_start_armed && !auto_start_cancelled) || setup_status.find("could not be saved") != std::string::npos);
+                    if (show_detail) {
+                        ImGui::SetCursorPosX(concept_layout.left + 2.0f * ui_scale);
+                        ImGui::PushTextWrapPos(concept_layout.left + panel_w);
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(232/255.0f, 224/255.0f, 210/255.0f, 0.72f));
+                        ImGui::PushFont(concept_body, 19.0f);
+                        ImGui::TextWrapped("%s", setup_status.c_str());
+                        ImGui::PopFont();
+                        ImGui::PopStyleColor();
+                        ImGui::PopTextWrapPos();
                     }
-                    home_draw->AddText(concept_body, 23*ui_scale, ImVec2(status.x + 70*ui_scale, status.y + 18*ui_scale),
-                                       IM_COL32(241,235,224,255), assets_ready ? "Game data ready" : !is_done ? "Searching connected storage..." : "No game data found yet");
-                    const char* detail = !setup_status.empty() && (!assets_ready || (auto_start_armed && !auto_start_cancelled))
-                        ? setup_status.c_str() : assets_ready ? "Ready to play" : "Browse storage or rescan";
-                    const ImVec4 clip(status.x + 70*ui_scale, status.y + 51*ui_scale, status.x + panel_w - 12*ui_scale, status.y + concept_layout.status_height);
-                    home_draw->AddText(concept_body, 19*ui_scale, ImVec2(clip.x, clip.y), IM_COL32(170,165,157,255), detail, nullptr, clip.z - clip.x, &clip);
-                    ImGui::Dummy(ImVec2(panel_w, concept_layout.status_height));
                 } else if (page == XboxSetupPage::Browser) {
                     const float list_w = content_w * 0.68f;
                     ImGui::BeginChild("##FolderList", ImVec2(list_w, -1.0f), true);
@@ -11605,7 +11613,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 } else if (!debug_details) {
                     ImGui::SetCursorPos(ImVec2(concept_layout.left, 20.0f * ui_scale));
                     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f * ui_scale, 16.0f * ui_scale));
-                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.035f, 0.034f, 0.032f, 0.94f));
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(14/255.0f, 12/255.0f, 10/255.0f, 0.72f));
                     ImGui::BeginChild("##DiagnosticSummary", ImVec2(concept_layout.debug_width, 510.0f * ui_scale), true);
                     ImGui::PushFont(concept_header, 27.0f);
                     ImGui::TextUnformatted("DIAGNOSTICS");
@@ -11757,6 +11765,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
                 ImGui::BeginChild("##ControllerHintBar", ImVec2(content_w, footer_h), ImGuiChildFlags_AlwaysUseWindowPadding);
                 ImGui::PushFont(ImGui::GetFont(), 21.0f);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(232/255.0f, 224/255.0f, 210/255.0f, 0.65f));
                 const auto hint = [&](pt::ui::XboxAtlasImage icon, const char* label, bool last = false) {
                     pt::ui::DrawXboxPromptHint(icon, label, 30.0f * ui_scale);
                     if (!last) ImGui::SameLine(0.0f, 26.0f * ui_scale);
@@ -11794,6 +11803,7 @@ int RunXboxUwpMainImpl(int argc, char** argv) {
                     hint(pt::ui::XboxAtlasImage::RB, "Next page");
                     hint(pt::ui::XboxAtlasImage::B, "Exit", true);
                 }
+                ImGui::PopStyleColor();
                 ImGui::PopFont();
                 ImGui::EndChild();
                 ImGui::PopStyleColor();

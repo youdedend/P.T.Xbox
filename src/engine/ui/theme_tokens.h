@@ -264,6 +264,19 @@ inline void DrawXboxForestBackground(const ImVec4& scrim = ImVec4(0.035f, 0.030f
         draw->AddRectFilled(lo, hi, IM_COL32(14, 13, 12, 255));
     }
     draw->AddRectFilled(lo, hi, ImGui::GetColorU32(scrim));
+    // Lightweight gradients over the unchanged hallway photo; no blur target
+    // or additional texture allocation is required on the Xbox GPU.
+    const ImU32 dark_left = IM_COL32(8, 7, 6, 184), transparent = IM_COL32(8, 7, 6, 0);
+    draw->AddRectFilledMultiColor(lo, ImVec2(lo.x + viewport->WorkSize.x * 0.42f, hi.y),
+                                  dark_left, transparent, transparent, dark_left);
+    const float top_bottom = lo.y + viewport->WorkSize.y * 0.23f;
+    const float top_fade = lo.x + viewport->WorkSize.x * 0.39f;
+    draw->AddRectFilledMultiColor(lo, ImVec2(top_fade, top_bottom),
+                                  IM_COL32(8, 7, 6, 130), IM_COL32(8, 7, 6, 130), transparent, transparent);
+    draw->AddRectFilledMultiColor(ImVec2(top_fade, lo.y), ImVec2(lo.x + viewport->WorkSize.x * 0.49f, top_bottom),
+                                  IM_COL32(8, 7, 6, 130), transparent, transparent, transparent);
+    draw->AddRectFilledMultiColor(ImVec2(lo.x, hi.y - viewport->WorkSize.y * 0.19f), hi,
+                                  transparent, transparent, IM_COL32(8, 7, 6, 155), IM_COL32(8, 7, 6, 155));
 }
 
 inline void DrawXboxLogo(float height) {
@@ -280,12 +293,13 @@ inline void DrawXboxPromptHint(XboxAtlasImage image, const char* text, float hei
     ImFontAtlasRect rect;
     if (GetXboxAtlasRect(image, rect)) {
         const float width = height * static_cast<float>(rect.w) / static_cast<float>(std::max(static_cast<int>(rect.h), 1));
-        ImGui::Image(ImGui::GetIO().Fonts->TexRef, ImVec2(width, height), rect.uv0, rect.uv1);
+        ImGui::ImageWithBg(ImGui::GetIO().Fonts->TexRef, ImVec2(width, height), rect.uv0, rect.uv1,
+                           ImVec4(0, 0, 0, 0), ImVec4(232/255.0f, 224/255.0f, 210/255.0f, 0.72f));
     } else {
         ImGui::Dummy(ImVec2(height, height));
     }
     if (text && *text) {
-        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::SameLine(0.0f, height * 0.27f);
         ImGui::TextUnformatted(text);
     }
 }
